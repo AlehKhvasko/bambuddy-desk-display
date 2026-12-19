@@ -15,6 +15,10 @@
 // for any other CA, replace the PEM in src/certs.h.
 #define BAMBUDDY_HOST    "bambuddy.example.com"
 
+// Optional: plain HTTP to a Bambuddy on the home LAN, e.g. host "192.168.1.141" and port 8000.
+// No TLS: the API key is sent unencrypted. Use only on a trusted home network.
+// #define BAMBUDDY_HTTP_PORT 8000
+
 // Bambuddy -> Settings -> API keys. Needed permissions:
 //   read status, queue, control printer. Everything else can be off.
 // Optionally restrict the key to specific printers.

@@ -38,7 +38,13 @@ static QueueHandle_t g_results;   // net task -> UI
 
 // One TLS client + one HTTPClient, reused with keep-alive. A fresh TLS handshake
 // costs ~1 s on the ESP32-S3, so reuse matters at a 3 s poll interval.
+#ifdef BAMBUDDY_HTTP_PORT
+// Plain HTTP to a Bambuddy on the home LAN (opt-in in secrets.h). The API key is sent
+// unencrypted, so use this only on a trusted home network.
+static WiFiClient g_tls;
+#else
 static WiFiClientSecure g_tls;
+#endif
 static HTTPClient g_http;
 
 static void set_error(const char *msg) {
@@ -73,7 +79,11 @@ static void apply_dns_override() {
 // error details).
 static int api(const char *method, const String &path, JsonDocument *out, const JsonDocument *filter,
                String *raw_body = nullptr) {
+#ifdef BAMBUDDY_HTTP_PORT
+    if (!g_http.begin(g_tls, BAMBUDDY_HOST, BAMBUDDY_HTTP_PORT, path, false)) return 0;
+#else
     if (!g_http.begin(g_tls, BAMBUDDY_HOST, 443, path, true)) return 0;
+#endif
     g_http.addHeader("X-API-Key", BAMBUDDY_API_KEY);
     g_http.addHeader("Accept", "application/json");
     // POSTs here have no body; Bambuddy's endpoints take parameters in the path/query.
@@ -324,7 +334,9 @@ void net_begin() {
 
     // Certificate validation against the bundled roots (src/certs.h). Do not replace
     // this with setInsecure(): the API key would then go to anyone who can spoof DNS.
+#ifndef BAMBUDDY_HTTP_PORT
     g_tls.setCACert(ROOT_CA_PEM);
+#endif
     g_http.setReuse(true);
     g_http.setTimeout(10000);
     g_http.setConnectTimeout(5000);

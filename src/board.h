@@ -11,6 +11,12 @@
 #define LovyanGFX_DEVICE
 #include <LovyanGFX.hpp>
 
+#ifdef BOARD_TPM40
+// Separate 2.8" ILI9341 SPI module (TPM40-2.8, XPT2046 resistive touch) wired to an
+// ESP32-S3-DevKitC-1 N16R8. See board_tpm40.h.
+#include "board_tpm40.h"
+#else
+
 // ILI9341V, 4-wire SPI
 #define PIN_LCD_SCLK 12
 #define PIN_LCD_MOSI 11
@@ -124,3 +130,5 @@ public:
         setPanel(&_panel);
     }
 };
+
+#endif  // BOARD_TPM40

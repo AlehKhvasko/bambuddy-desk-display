@@ -126,11 +126,15 @@ static void check_wake_events() {
 // The FT6336G reset line is a GPIO on this board; pulse it before LovyanGFX
 // probes the controller, otherwise touch can come up dead after a soft reset.
 static void reset_touch_controller() {
+#ifndef PIN_TOUCH_RST
+    return;  // XPT2046 boards have no touch reset line
+#else
     pinMode(PIN_TOUCH_RST, OUTPUT);
     digitalWrite(PIN_TOUCH_RST, LOW);
     delay(10);
     digitalWrite(PIN_TOUCH_RST, HIGH);
     delay(300);
+#endif
 }
 
 static void start_ota() {
