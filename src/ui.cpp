@@ -37,7 +37,7 @@ static uint32_t s_fil_sig = 0;
 
 static lv_obj_t *printer_bar, *net_icon, *tabview, *tab_status, *tab_queue, *queue_list;
 static lv_obj_t *tab_fil, *lbl_ams, *fil_list, *lbl_next;
-static lv_obj_t *lbl_state, *lbl_job, *bar_progress, *lbl_pct, *lbl_info, *lbl_temp;
+static lv_obj_t *lbl_state, *lbl_job, *bar_progress, *lbl_pct, *lbl_info, *lbl_temp, *lbl_fil;
 static lv_obj_t *btn_a, *btn_b, *lbl_a, *lbl_b, *toast;
 static lv_timer_t *toast_timer;
 
@@ -225,144 +225,6 @@ static void set_action(lv_obj_t *btn, lv_obj_t *lbl, Action &a, bool visible, co
     lv_obj_set_style_bg_color(btn, danger ? lv_palette_main(LV_PALETTE_RED) : lv_palette_main(LV_PALETTE_GREEN), 0);
 }
 
-static void clear_status_details() {
-    lv_obj_add_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(lbl_pct, "");
-    lv_label_set_text(lbl_info, "");
-    lv_label_set_text(lbl_temp, "");
-    set_action(btn_a, lbl_a, action_a, false);
-    set_action(btn_b, lbl_b, action_b, false);
-}
-
-static void update_status() {
-    char buf[128], dur[24];
-
-    if (!S.wifi || !S.api_ok || S.printer_count == 0) {
-        lv_label_set_text(lbl_state, !S.wifi ? STR_WIFI_CONNECTING : STR_CONNECTING_API);
-        lv_label_set_text(lbl_job, S.error[0] ? S.error : (S.wifi && S.api_ok ? STR_NO_ACTIVE_PRINTER : ""));
-        clear_status_details();
-        return;
-    }
-
-    const PrinterInfo &p = S.printers[s_sel];
-    int qn = S.queue_count[s_sel];
-
-    if (!p.status_ok || !p.connected) {
-        lv_label_set_text(lbl_state, LV_SYMBOL_CLOSE " " STR_OFFLINE);
-        lv_label_set_text(lbl_job, p.status_ok ? STR_PRINTER_UNREACHABLE : STR_STATUS_UNAVAILABLE);
-        clear_status_details();
-        return;
-    }
-
-    bool busy = is_busy(p);
-    if (p.awaiting_plate_clear && !busy)
-        snprintf(buf, sizeof(buf), "%s " LV_SYMBOL_RIGHT " " STR_CLEAR_PLATE_HINT, state_text(p.state));
-    else
-        snprintf(buf, sizeof(buf), "%s%s", p.hms_count ? LV_SYMBOL_WARNING " " : "", state_text(p.state));
-    lv_label_set_text(lbl_state, buf);
-    lv_label_set_text(lbl_job, p.job[0] ? p.job : (qn ? "" : STR_QUEUE_EMPTY));
-
-    if (busy) {
-        lv_obj_remove_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
-        lv_bar_set_value(bar_progress, (int)p.progress, LV_ANIM_ON);
-        snprintf(buf, sizeof(buf), "%d%%", (int)p.progress);
-        lv_label_set_text(lbl_pct, buf);
-        fmt_duration(dur, sizeof(dur), p.remaining_min);
-        if (p.total_layers > 0)
-            snprintf(buf, sizeof(buf), SYM_CLOCK " " STR_FMT_REMAINING_LAYER, dur, p.layer, p.total_layers);
-        else
-            snprintf(buf, sizeof(buf), SYM_CLOCK " " STR_FMT_REMAINING, dur);
-        lv_label_set_text(lbl_info, buf);
-    } else {
-        lv_obj_add_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(lbl_pct, "");
-        if (qn)
-            snprintf(buf, sizeof(buf), LV_SYMBOL_LIST " " STR_FMT_QUEUE_COUNT, qn);
-        else
-            buf[0] = 0;
-        lv_label_set_text(lbl_info, buf);
-    }
-    char nozzle[16], bed[16];
-    fmt_temp(nozzle, sizeof(nozzle), p.nozzle, p.nozzle_target);
-    fmt_temp(bed, sizeof(bed), p.bed, p.bed_target);
-    snprintf(buf, sizeof(buf), SYM_FIRE " " STR_NOZZLE " %s   " STR_BED " %s", nozzle, bed);
-    lv_label_set_text(lbl_temp, buf);
-
-    // Buttons depend on the printer state.
-    lv_obj_set_width(btn_a, 180);
-    if (!strcmp(p.state, "PAUSE")) {
-        set_action(btn_a, lbl_a, action_a, true, LV_SYMBOL_PLAY " " STR_BTN_RESUME, {CMD_RESUME, p.id});
-        set_action(btn_b, lbl_b, action_b, true, LV_SYMBOL_STOP " " STR_BTN_STOP, {CMD_STOP, p.id},
-                   STR_STOP_QUESTION, true);
-    } else if (busy) {
-        set_action(btn_a, lbl_a, action_a, true, LV_SYMBOL_PAUSE " " STR_BTN_PAUSE, {CMD_PAUSE, p.id});
-        set_action(btn_b, lbl_b, action_b, true, LV_SYMBOL_STOP " " STR_BTN_STOP, {CMD_STOP, p.id},
-                   STR_STOP_QUESTION, true);
-    } else {
-        // Idle / finished / failed: offer the next queued job. "Next" is the first
-        // item (by queue position) that waits for a manual start; items without
-        // manual_start are started by Bambuddy's scheduler on its own anyway.
-        set_action(btn_b, lbl_b, action_b, false);
-        lv_obj_set_width(btn_a, 304);
-        const QueueItem *next = nullptr;
-        for (int i = 0; i < qn && !next; i++)
-            if (S.queue[s_sel][i].manual_start) next = &S.queue[s_sel][i];
-        if (!next && qn) next = &S.queue[s_sel][0];
-
-        if (next) {
-            static char confirm_text[128];
-            snprintf(confirm_text, sizeof(confirm_text),
-                     p.awaiting_plate_clear ? STR_FMT_PLATE_START_QUESTION : STR_FMT_START_QUESTION, next->name);
-            Command cmd = {p.awaiting_plate_clear ? CMD_CLEAR_AND_START : CMD_START_ITEM, p.id, next->id, false};
-            set_action(btn_a, lbl_a, action_a, true,
-                       p.awaiting_plate_clear ? LV_SYMBOL_PLAY " " STR_BTN_PLATE_NEXT
-                                              : LV_SYMBOL_PLAY " " STR_BTN_START_NEXT,
-                       cmd, confirm_text);
-        } else if (p.awaiting_plate_clear) {
-            set_action(btn_a, lbl_a, action_a, true, LV_SYMBOL_OK " " STR_BTN_PLATE_CLEARED, {CMD_CLEAR_PLATE, p.id});
-        } else {
-            set_action(btn_a, lbl_a, action_a, false);
-        }
-    }
-}
-
-static void update_queue() {
-    int qn = S.printer_count ? S.queue_count[s_sel] : 0;
-
-    // Rebuild the list only when its content really changed; rebuilding on every
-    // poll would make the list jump back to the top while the user scrolls.
-    uint32_t sig = 2166136261u ^ (uint32_t)(s_sel + 1) ^ ((uint32_t)qn << 24);  // FNV-1a style
-    for (int i = 0; i < qn; i++) {
-        const QueueItem &q = S.queue[s_sel][i];
-        sig = (sig ^ (uint32_t)q.id) * 16777619u;
-        sig = (sig ^ (q.manual_start | q.filament_short << 1)) * 16777619u;
-    }
-    if (sig == s_queue_sig) return;
-    s_queue_sig = sig;
-
-    static char tab_name[24];
-    if (qn)
-        snprintf(tab_name, sizeof(tab_name), STR_FMT_TAB_QUEUE_N, qn);
-    else
-        strlcpy(tab_name, STR_TAB_QUEUE, sizeof(tab_name));
-    lv_tabview_rename_tab(tabview, 1, tab_name);
-
-    lv_obj_clean(queue_list);
-    if (!qn) {
-        lv_list_add_text(queue_list, STR_QUEUE_LIST_EMPTY);
-        return;
-    }
-    for (int i = 0; i < qn; i++) {
-        const QueueItem &q = S.queue[s_sel][i];
-        char dur[24], line[160];
-        fmt_duration(dur, sizeof(dur), q.print_s / 60);
-        snprintf(line, sizeof(line), "%s\n%s · %.0f g %s%s", q.name, dur, q.grams, q.filament,
-                 q.manual_start ? "" : " · " STR_AUTO);
-        lv_obj_t *b = lv_list_add_button(queue_list, q.filament_short ? LV_SYMBOL_WARNING : LV_SYMBOL_FILE, line);
-        lv_obj_add_event_cb(b, queue_item_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-    }
-}
-
 // ---------------------------------------------------------------- filament tab
 
 #define FIL_FULL_G 1000.0f  // bar scale: a full 1 kg spool
@@ -378,14 +240,129 @@ static lv_color_t fil_level_color(float g) {
 // Material names in Bambu (tray_type) and in the queue (filament_type) can differ in case.
 static bool same_material(const char *a, const char *b) { return strcasecmp(a, b) == 0; }
 
-// Can the next job print with what is loaded? Uses the job's total grams and its main
-// material, so a multi-colour job is only a rough check.
+// The AMS slot that feeds a filament of a print: the job's own mapping when it has one,
+// else a loaded spool of the same material with the nearest colour.
+static const SpoolSlot *slot_for(const PrinterInfo &p, const FilNeed &n) {
+    const SpoolSlot *best = nullptr;
+    uint32_t best_d = UINT32_MAX;
+    for (int i = 0; i < p.slot_count; i++) {
+        const SpoolSlot &sl = p.slots[i];
+        if (!sl.exists) continue;
+        if (n.gid >= 0) {
+            if (sl.gid == n.gid) return &sl;
+            continue;
+        }
+        if (!same_material(sl.material, n.type)) continue;
+        int dr = (int)(sl.rgb >> 16 & 0xFF) - (int)(n.rgb >> 16 & 0xFF);
+        int dg = (int)(sl.rgb >> 8 & 0xFF) - (int)(n.rgb >> 8 & 0xFF);
+        int db = (int)(sl.rgb & 0xFF) - (int)(n.rgb & 0xFF);
+        uint32_t d = dr * dr + dg * dg + db * db;
+        if (d < best_d) best_d = d, best = &sl;
+    }
+    return best;
+}
+
+static int slot_number(const PrinterInfo &p, const SpoolSlot *sl) { return (int)(sl - p.slots) + 1; }
+
+
+// Result of checking a print's filaments against the AMS. Bambuddy subtracts the
+// grams only when a print ends, so "remain_g" is still the amount from the start.
+struct FilCheck {
+    bool any;              // at least one filament with a known amount
+    const FilNeed *missing;  // a filament with no loaded spool
+    const SpoolSlot *short_slot;  // the slot that runs out first
+    const FilNeed *short_need;
+    const SpoolSlot *min_slot;    // the slot with the least left at the end
+    float min_left;
+    float total_g;
+};
+
+static FilCheck check_needs(const PrinterInfo &p, const FilNeed *needs, int n) {
+    FilCheck c = {};
+    c.min_left = 1e9f;
+    float worst_ratio = 1e9f;
+    for (int i = 0; i < n; i++) {
+        const FilNeed &f = needs[i];
+        c.total_g += f.grams;
+        const SpoolSlot *sl = slot_for(p, f);
+        if (!sl) {
+            if (!c.missing) c.missing = &f;
+            continue;
+        }
+        if (sl->remain_g < 0) continue;
+        c.any = true;
+        float left = sl->remain_g - f.grams;
+        if (left < c.min_left) c.min_left = left, c.min_slot = sl;
+        float ratio = sl->remain_g / f.grams;
+        if (left < 0 && ratio < worst_ratio) worst_ratio = ratio, c.short_slot = sl, c.short_need = &f;
+    }
+    return c;
+}
+
+// Status tab: will the print that runs now finish with the filament in the AMS?
+static void update_print_filament_line(const PrinterInfo &p, bool busy) {
+    static char line[96];
+    lv_color_t col = lv_color_hex(0xA0A0A0);
+    line[0] = 0;
+    if (busy && p.cur_need_count > 0) {
+        FilCheck c = check_needs(p, p.cur_need, p.cur_need_count);
+        if (c.missing) {
+            snprintf(line, sizeof(line), LV_SYMBOL_WARNING " " STR_FMT_FIL_MISSING, c.missing->type);
+            col = lv_palette_main(LV_PALETTE_RED);
+        } else if (c.short_slot) {
+            int pct = (int)(100.0f * c.short_slot->remain_g / c.short_need->grams);
+            snprintf(line, sizeof(line), LV_SYMBOL_WARNING " " STR_FMT_FIL_RUNS_OUT, slot_number(p, c.short_slot), pct);
+            col = lv_palette_main(LV_PALETTE_ORANGE);
+        } else if (c.any) {
+            snprintf(line, sizeof(line), LV_SYMBOL_OK " " STR_FMT_FIL_OK_END, slot_number(p, c.min_slot), c.min_left);
+            col = lv_palette_main(LV_PALETTE_GREEN);
+        }
+    } else if (busy && p.tray_now >= 0) {
+        // No file in Bambuddy (e.g. "Print" from Bambu Studio): show the spool only.
+        for (int i = 0; i < p.slot_count; i++)
+            if (p.slots[i].gid == p.tray_now && p.slots[i].remain_g >= 0) {
+                snprintf(line, sizeof(line), STR_FMT_FIL_NO_FILE, i + 1, p.slots[i].remain_g);
+                if (p.slots[i].remain_g < FIL_LOW_G) col = fil_level_color(p.slots[i].remain_g);
+            }
+    }
+    lv_label_set_text(lbl_fil, line);
+    lv_obj_set_style_text_color(lbl_fil, col, 0);
+}
+
+// Can the next job print with what is loaded? Exact per filament when Bambuddy has the
+// sliced file; else a rough check with the job's total grams and main material.
 static void update_next_job_line(const PrinterInfo &p) {
     int qn = S.queue_count[s_sel];
     const QueueItem *q = nullptr;
     for (int i = 0; i < qn && !q; i++)
         if (S.queue[s_sel][i].manual_start) q = &S.queue[s_sel][i];
     if (!q && qn) q = &S.queue[s_sel][0];
+    static char line[96];
+    lv_color_t c = lv_palette_main(LV_PALETTE_GREEN);
+
+    if (q && p.next_need_item == q->id && p.next_need_count > 0) {
+        FilCheck k = check_needs(p, p.next_need, p.next_need_count);
+        if (k.missing) {
+            snprintf(line, sizeof(line), STR_FMT_NEXT_MISSING, k.missing->grams, k.missing->type);
+            c = lv_palette_main(LV_PALETTE_RED);
+        } else if (k.short_slot) {
+            snprintf(line, sizeof(line), STR_FMT_NEXT_SLOT_SHORT, slot_number(p, k.short_slot), k.short_need->grams,
+                     k.short_slot->remain_g);
+            c = lv_palette_main(LV_PALETTE_ORANGE);
+        } else if (!k.any) {
+            lv_obj_add_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
+            return;
+        } else if (p.next_need_count == 1) {
+            snprintf(line, sizeof(line), STR_FMT_NEXT_OK, k.total_g, p.next_need[0].type, slot_number(p, k.min_slot));
+        } else {
+            snprintf(line, sizeof(line), STR_FMT_NEXT_ALL_OK, k.total_g, p.next_need_count);
+        }
+        lv_label_set_text(lbl_next, line);
+        lv_obj_set_style_text_color(lbl_next, c, 0);
+        lv_obj_remove_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
     if (!q || q->grams <= 0 || !q->filament[0]) {
         lv_obj_add_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -399,12 +376,8 @@ static void update_next_job_line(const PrinterInfo &p) {
         known = true;
         if (!best || sl.remain_g > best->remain_g) best = &sl;
     }
-    static char line[96];
-    lv_color_t c;
     if (best && best->remain_g >= q->grams) {
-        snprintf(line, sizeof(line), STR_FMT_NEXT_OK, q->grams, q->filament,
-                 best->color_name[0] ? best->color_name : best->material);
-        c = lv_palette_main(LV_PALETTE_GREEN);
+        snprintf(line, sizeof(line), STR_FMT_NEXT_OK, q->grams, q->filament, slot_number(p, best));
     } else if (known) {
         snprintf(line, sizeof(line), STR_FMT_NEXT_SHORT, q->grams, q->filament, best->remain_g);
         c = lv_palette_main(LV_PALETTE_ORANGE);
@@ -514,6 +487,146 @@ static void update_filament() {
         add_slot_row(p.slots[i], i + 1, printing && p.slots[i].gid == p.tray_now);
 }
 
+static void clear_status_details() {
+    lv_obj_add_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(lbl_pct, "");
+    lv_label_set_text(lbl_info, "");
+    lv_label_set_text(lbl_temp, "");
+    lv_label_set_text(lbl_fil, "");
+    set_action(btn_a, lbl_a, action_a, false);
+    set_action(btn_b, lbl_b, action_b, false);
+}
+
+static void update_status() {
+    char buf[128], dur[24];
+
+    if (!S.wifi || !S.api_ok || S.printer_count == 0) {
+        lv_label_set_text(lbl_state, !S.wifi ? STR_WIFI_CONNECTING : STR_CONNECTING_API);
+        lv_label_set_text(lbl_job, S.error[0] ? S.error : (S.wifi && S.api_ok ? STR_NO_ACTIVE_PRINTER : ""));
+        clear_status_details();
+        return;
+    }
+
+    const PrinterInfo &p = S.printers[s_sel];
+    int qn = S.queue_count[s_sel];
+
+    if (!p.status_ok || !p.connected) {
+        lv_label_set_text(lbl_state, LV_SYMBOL_CLOSE " " STR_OFFLINE);
+        lv_label_set_text(lbl_job, p.status_ok ? STR_PRINTER_UNREACHABLE : STR_STATUS_UNAVAILABLE);
+        clear_status_details();
+        return;
+    }
+
+    bool busy = is_busy(p);
+    if (p.awaiting_plate_clear && !busy)
+        snprintf(buf, sizeof(buf), "%s " LV_SYMBOL_RIGHT " " STR_CLEAR_PLATE_HINT, state_text(p.state));
+    else
+        snprintf(buf, sizeof(buf), "%s%s", p.hms_count ? LV_SYMBOL_WARNING " " : "", state_text(p.state));
+    lv_label_set_text(lbl_state, buf);
+    lv_label_set_text(lbl_job, p.job[0] ? p.job : (qn ? "" : STR_QUEUE_EMPTY));
+
+    if (busy) {
+        lv_obj_remove_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
+        lv_bar_set_value(bar_progress, (int)p.progress, LV_ANIM_ON);
+        snprintf(buf, sizeof(buf), "%d%%", (int)p.progress);
+        lv_label_set_text(lbl_pct, buf);
+        fmt_duration(dur, sizeof(dur), p.remaining_min);
+        if (p.total_layers > 0)
+            snprintf(buf, sizeof(buf), SYM_CLOCK " " STR_FMT_REMAINING_LAYER, dur, p.layer, p.total_layers);
+        else
+            snprintf(buf, sizeof(buf), SYM_CLOCK " " STR_FMT_REMAINING, dur);
+        lv_label_set_text(lbl_info, buf);
+    } else {
+        lv_obj_add_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(lbl_pct, "");
+        if (qn)
+            snprintf(buf, sizeof(buf), LV_SYMBOL_LIST " " STR_FMT_QUEUE_COUNT, qn);
+        else
+            buf[0] = 0;
+        lv_label_set_text(lbl_info, buf);
+    }
+    char nozzle[16], bed[16];
+    fmt_temp(nozzle, sizeof(nozzle), p.nozzle, p.nozzle_target);
+    fmt_temp(bed, sizeof(bed), p.bed, p.bed_target);
+    snprintf(buf, sizeof(buf), SYM_FIRE " " STR_NOZZLE " %s   " STR_BED " %s", nozzle, bed);
+    lv_label_set_text(lbl_temp, buf);
+    update_print_filament_line(p, busy);
+
+    // Buttons depend on the printer state.
+    lv_obj_set_width(btn_a, 180);
+    if (!strcmp(p.state, "PAUSE")) {
+        set_action(btn_a, lbl_a, action_a, true, LV_SYMBOL_PLAY " " STR_BTN_RESUME, {CMD_RESUME, p.id});
+        set_action(btn_b, lbl_b, action_b, true, LV_SYMBOL_STOP " " STR_BTN_STOP, {CMD_STOP, p.id},
+                   STR_STOP_QUESTION, true);
+    } else if (busy) {
+        set_action(btn_a, lbl_a, action_a, true, LV_SYMBOL_PAUSE " " STR_BTN_PAUSE, {CMD_PAUSE, p.id});
+        set_action(btn_b, lbl_b, action_b, true, LV_SYMBOL_STOP " " STR_BTN_STOP, {CMD_STOP, p.id},
+                   STR_STOP_QUESTION, true);
+    } else {
+        // Idle / finished / failed: offer the next queued job. "Next" is the first
+        // item (by queue position) that waits for a manual start; items without
+        // manual_start are started by Bambuddy's scheduler on its own anyway.
+        set_action(btn_b, lbl_b, action_b, false);
+        lv_obj_set_width(btn_a, 304);
+        const QueueItem *next = nullptr;
+        for (int i = 0; i < qn && !next; i++)
+            if (S.queue[s_sel][i].manual_start) next = &S.queue[s_sel][i];
+        if (!next && qn) next = &S.queue[s_sel][0];
+
+        if (next) {
+            static char confirm_text[128];
+            snprintf(confirm_text, sizeof(confirm_text),
+                     p.awaiting_plate_clear ? STR_FMT_PLATE_START_QUESTION : STR_FMT_START_QUESTION, next->name);
+            Command cmd = {p.awaiting_plate_clear ? CMD_CLEAR_AND_START : CMD_START_ITEM, p.id, next->id, false};
+            set_action(btn_a, lbl_a, action_a, true,
+                       p.awaiting_plate_clear ? LV_SYMBOL_PLAY " " STR_BTN_PLATE_NEXT
+                                              : LV_SYMBOL_PLAY " " STR_BTN_START_NEXT,
+                       cmd, confirm_text);
+        } else if (p.awaiting_plate_clear) {
+            set_action(btn_a, lbl_a, action_a, true, LV_SYMBOL_OK " " STR_BTN_PLATE_CLEARED, {CMD_CLEAR_PLATE, p.id});
+        } else {
+            set_action(btn_a, lbl_a, action_a, false);
+        }
+    }
+}
+
+static void update_queue() {
+    int qn = S.printer_count ? S.queue_count[s_sel] : 0;
+
+    // Rebuild the list only when its content really changed; rebuilding on every
+    // poll would make the list jump back to the top while the user scrolls.
+    uint32_t sig = 2166136261u ^ (uint32_t)(s_sel + 1) ^ ((uint32_t)qn << 24);  // FNV-1a style
+    for (int i = 0; i < qn; i++) {
+        const QueueItem &q = S.queue[s_sel][i];
+        sig = (sig ^ (uint32_t)q.id) * 16777619u;
+        sig = (sig ^ (q.manual_start | q.filament_short << 1)) * 16777619u;
+    }
+    if (sig == s_queue_sig) return;
+    s_queue_sig = sig;
+
+    static char tab_name[24];
+    if (qn)
+        snprintf(tab_name, sizeof(tab_name), STR_FMT_TAB_QUEUE_N, qn);
+    else
+        strlcpy(tab_name, STR_TAB_QUEUE, sizeof(tab_name));
+    lv_tabview_rename_tab(tabview, 1, tab_name);
+
+    lv_obj_clean(queue_list);
+    if (!qn) {
+        lv_list_add_text(queue_list, STR_QUEUE_LIST_EMPTY);
+        return;
+    }
+    for (int i = 0; i < qn; i++) {
+        const QueueItem &q = S.queue[s_sel][i];
+        char dur[24], line[160];
+        fmt_duration(dur, sizeof(dur), q.print_s / 60);
+        snprintf(line, sizeof(line), "%s\n%s · %.0f g %s%s", q.name, dur, q.grams, q.filament,
+                 q.manual_start ? "" : " · " STR_AUTO);
+        lv_obj_t *b = lv_list_add_button(queue_list, q.filament_short ? LV_SYMBOL_WARNING : LV_SYMBOL_FILE, line);
+        lv_obj_add_event_cb(b, queue_item_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+}
+
 static void handle_result(const CommandResult &r) {
     static char msg[160];
     if (r.http_code >= 200 && r.http_code < 300) {
@@ -584,8 +697,8 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, int x, int 
 
 static lv_obj_t *make_button(lv_obj_t *parent, int x, int w, Action *a, lv_obj_t **lbl) {
     lv_obj_t *b = lv_button_create(parent);
-    lv_obj_set_pos(b, x, 112);
-    lv_obj_set_size(b, w, 46);  // big enough to hit reliably with a finger
+    lv_obj_set_pos(b, x, 118);
+    lv_obj_set_size(b, w, 40);  // big enough to hit reliably with a finger
     lv_obj_add_event_cb(b, action_cb, LV_EVENT_CLICKED, a);
     *lbl = lv_label_create(b);
     lv_obj_center(*lbl);
@@ -637,15 +750,17 @@ void ui_begin(lv_display_t *disp) {
 
     // Status tab: absolute positions inside a 304x160 content area.
     lbl_state = make_label(tab_status, &font_hu_18, 0, 0, 304);
-    lbl_job = make_label(tab_status, &font_hu_14, 0, 24, 304);
+    lbl_job = make_label(tab_status, &font_hu_14, 0, 22, 304);
     bar_progress = lv_bar_create(tab_status);
-    lv_obj_set_pos(bar_progress, 0, 48);
+    lv_obj_set_pos(bar_progress, 0, 44);
     lv_obj_set_size(bar_progress, 236, 14);
     lv_bar_set_range(bar_progress, 0, 100);
     lv_obj_add_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
-    lbl_pct = make_label(tab_status, &font_hu_18, 246, 44, 0);
-    lbl_info = make_label(tab_status, &font_hu_14, 0, 68, 304);
-    lbl_temp = make_label(tab_status, &font_hu_14, 0, 88, 304);
+    lbl_pct = make_label(tab_status, &font_hu_18, 246, 40, 0);
+    lbl_info = make_label(tab_status, &font_hu_14, 0, 62, 304);
+    lbl_temp = make_label(tab_status, &font_hu_14, 0, 80, 304);
+    lbl_fil = make_label(tab_status, &font_hu_14, 0, 98, 304);
+    lv_obj_set_height(lbl_fil, 18);
     lv_obj_set_style_text_color(lbl_temp, lv_color_hex(0xA0A0A0), 0);
 
     btn_a = make_button(tab_status, 0, 180, &action_a, &lbl_a);

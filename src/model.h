@@ -23,6 +23,17 @@ struct SpoolSlot {
     float remain_g;      // grams left; < 0 = not known
 };
 
+#define MAX_NEEDS 8  // filaments of one print that the display checks
+
+// One filament a print needs, from Bambuddy's filament-requirements (the sliced 3MF).
+struct FilNeed {
+    int slot_id;     // filament number in the slicer (1-based)
+    char type[12];   // PLA, PETG...
+    uint32_t rgb;    // colour in the slicer, 0xRRGGBB
+    float grams;     // grams for the whole print
+    int gid;         // AMS global tray id from the job's ams_mapping; < 0 = match by type and colour
+};
+
 struct PrinterInfo {
     int id;  // Bambuddy printer id
     char name[40];
@@ -45,6 +56,19 @@ struct PrinterInfo {
     int tray_now;      // global tray id that feeds the nozzle now; < 0 = none
     int slot_count;
     SpoolSlot slots[MAX_SLOTS];
+    // The print that runs now. Bambuddy knows its filaments only when it has the
+    // file (archive), e.g. after "Send > External" or a print from Bambuddy's queue.
+    int archive_id;  // 0 = Bambuddy has no file for this print
+    int plate_id;
+    int ams_map[MAX_NEEDS];  // slicer filament i+1 -> global tray id; -1 = not used
+    int ams_map_count;
+    int cur_need_archive;  // the archive cur_need belongs to
+    int cur_need_count;
+    FilNeed cur_need[MAX_NEEDS];
+    // The next queued job (the one "Start next" would start).
+    int next_need_item;  // queue item id that next_need belongs to; 0 = none
+    int next_need_count; // -1 = Bambuddy had no data
+    FilNeed next_need[MAX_NEEDS];
 };
 
 struct QueueItem {
@@ -57,6 +81,11 @@ struct QueueItem {
     bool manual_start;    // waits for someone to press Start
     bool filament_short;  // Bambuddy thinks the assigned spool is too short
     char waiting[64];     // Bambuddy's reason why it has not started yet
+    int archive_id;       // file source: archive or library file (one of them is set)
+    int library_id;
+    int plate_id;
+    int ams_map[MAX_NEEDS];
+    int ams_map_count;
 };
 
 struct AppState {

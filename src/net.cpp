@@ -8,6 +8,8 @@
 //   every  3 s  GET /api/v1/printers/{id}/status              -> live state per printer
 //   every  6 s  GET /api/v1/queue/?status=pending&printer_id= -> pending jobs per printer
 //   every 30 s  GET /api/v1/printers/{id}/inventory-remain    -> grams left per AMS slot
+//   once per file GET /api/v1/archives/{id}/filament-requirements (or library/files/{id}/...)
+//                -> grams per filament of the current print and of the next queued job
 // Commands from the UI are executed immediately and trigger a forced refresh.
 //
 // The full status response is ~2.5 kB and the queue list ~1.6 kB per item, so every
@@ -149,6 +151,16 @@ static void fetch_printers() {
     xSemaphoreGive(g_lock);
 }
 
+// Bambu ams_mapping: entry i = global tray id for slicer filament i+1, -1 = not used.
+static int parse_map(JsonVariantConst v, int *out) {
+    int n = 0;
+    for (JsonVariantConst e : v.as<JsonArrayConst>()) {
+        if (n >= MAX_NEEDS) break;
+        out[n++] = e | -1;
+    }
+    return n;
+}
+
 // AMS slots from the status. The grams left (from the inventory) stay with the slot.
 static void parse_ams(PrinterInfo &p, const JsonDocument &doc) {
     JsonVariantConst tn = doc["tray_now"];  // number or numeric string; 255 = none
@@ -192,6 +204,9 @@ static void fetch_status(int idx, int printer_id) {
         filter[k] = true;
     filter["hms_errors"][0]["code"] = true;  // only the count is shown
     filter["tray_now"] = true;
+    filter["current_archive_id"] = true;
+    filter["current_plate_id"] = true;
+    filter["ams_mapping"] = true;
     for (const char *k : {"id", "humidity", "temp"}) filter["ams"][0][k] = true;
     for (const char *k : {"id", "tray_color", "tray_type", "exists"}) filter["ams"][0]["tray"][0][k] = true;
     JsonDocument doc;
@@ -221,6 +236,9 @@ static void fetch_status(int idx, int printer_id) {
             p.awaiting_plate_clear = doc["awaiting_plate_clear"] | false;
             p.hms_count = doc["hms_errors"].size();
             parse_ams(p, doc);
+            p.archive_id = doc["current_archive_id"] | 0;
+            p.plate_id = doc["current_plate_id"] | 0;
+            p.ams_map_count = parse_map(doc["ams_mapping"], p.ams_map);
         }
         g_state.version++;
     }
@@ -230,7 +248,8 @@ static void fetch_status(int idx, int printer_id) {
 static void fetch_queue(int idx, int printer_id) {
     JsonDocument filter;
     for (const char *k : {"id", "position", "manual_start", "filament_short", "waiting_reason", "archive_name",
-                          "library_file_name", "print_time_seconds", "filament_used_grams", "filament_type", "status"})
+                          "library_file_name", "print_time_seconds", "filament_used_grams", "filament_type", "status",
+                          "archive_id", "library_file_id", "plate_id", "ams_mapping"})
         filter[0][k] = true;
     JsonDocument doc;
     int code = api("GET", "/api/v1/queue/?status=pending&printer_id=" + String(printer_id), &doc, &filter);
@@ -252,6 +271,10 @@ static void fetch_queue(int idx, int printer_id) {
         it.manual_start = q["manual_start"] | false;
         it.filament_short = q["filament_short"] | false;
         copy_str(it.waiting, sizeof(it.waiting), q["waiting_reason"]);
+        it.archive_id = q["archive_id"] | 0;
+        it.library_id = q["library_file_id"] | 0;
+        it.plate_id = q["plate_id"] | 0;
+        it.ams_map_count = parse_map(q["ams_mapping"], it.ams_map);
         items.push_back(it);
     }
     // The API does not promise an order; show the queue in Bambuddy's position order.
@@ -293,6 +316,75 @@ static void fetch_inventory(int idx, int printer_id) {
         g_state.version++;
     }
     xSemaphoreGive(g_lock);
+}
+
+// Filaments of a sliced file. Returns the count, or -1 when Bambuddy has no data.
+static int fetch_needs(bool library, int file_id, int plate_id, const int *map, int map_n, FilNeed *out) {
+    JsonDocument filter;
+    for (const char *k : {"slot_id", "type", "color", "used_grams"}) filter["filaments"][0][k] = true;
+    JsonDocument doc;
+    String path = String(library ? "/api/v1/library/files/" : "/api/v1/archives/") + file_id + "/filament-requirements";
+    if (plate_id > 0) path += "?plate_id=" + String(plate_id);
+    if (api("GET", path, &doc, &filter) != 200) return -1;
+    int n = 0;
+    for (JsonObjectConst f : doc["filaments"].as<JsonArrayConst>()) {
+        if (n >= MAX_NEEDS) break;
+        FilNeed &fn = out[n];
+        memset(&fn, 0, sizeof(fn));
+        fn.slot_id = f["slot_id"] | 0;
+        copy_str(fn.type, sizeof(fn.type), f["type"]);
+        const char *c = f["color"] | "#000000";
+        if (*c == '#') c++;
+        char hex[7] = {0};
+        strncpy(hex, c, 6);
+        fn.rgb = strtoul(hex, nullptr, 16);
+        fn.grams = f["used_grams"] | 0.0f;
+        fn.gid = (fn.slot_id >= 1 && fn.slot_id <= map_n) ? map[fn.slot_id - 1] : -1;
+        if (fn.gid >= 254) fn.gid = -1;  // external spool holder: not in the AMS
+        if (fn.grams > 0) n++;
+    }
+    return n;
+}
+
+// The next job, like the UI picks it: the first item that waits for a manual start,
+// else the first item.
+static const QueueItem *next_item(int idx) {
+    int qn = g_state.queue_count[idx];
+    for (int i = 0; i < qn; i++)
+        if (g_state.queue[idx][i].manual_start) return &g_state.queue[idx][i];
+    return qn ? &g_state.queue[idx][0] : nullptr;
+}
+
+// Loads the filament needs of the current print and of the next job, once per file.
+static void fetch_print_needs(int idx) {
+    PrinterInfo &p = g_state.printers[idx];  // only this task writes the printer data
+    FilNeed tmp[MAX_NEEDS];
+
+    int archive = p.archive_id;
+    if (archive != p.cur_need_archive) {
+        int n = archive ? fetch_needs(false, archive, p.plate_id, p.ams_map, p.ams_map_count, tmp) : 0;
+        xSemaphoreTake(g_lock, portMAX_DELAY);
+        p.cur_need_archive = archive;
+        p.cur_need_count = n > 0 ? n : 0;
+        memcpy(p.cur_need, tmp, sizeof(FilNeed) * p.cur_need_count);
+        g_state.version++;
+        xSemaphoreGive(g_lock);
+    }
+
+    const QueueItem *q = next_item(idx);
+    int item = q ? q->id : 0;
+    if (item != p.next_need_item) {
+        int n = -1;
+        if (q && (q->archive_id || q->library_id))
+            n = fetch_needs(!q->archive_id, q->archive_id ? q->archive_id : q->library_id, q->plate_id, q->ams_map,
+                            q->ams_map_count, tmp);
+        xSemaphoreTake(g_lock, portMAX_DELAY);
+        p.next_need_item = item;
+        p.next_need_count = n;
+        if (n > 0) memcpy(p.next_need, tmp, sizeof(FilNeed) * n);
+        g_state.version++;
+        xSemaphoreGive(g_lock);
+    }
 }
 
 // FastAPI errors look like {"detail": "..."}; 409 filament errors carry an object instead.
@@ -389,7 +481,10 @@ static void net_task(void *) {
             last_status = millis();
         }
         if (force || now - last_queue > QUEUE_EVERY_MS) {
-            for (int i = 0; i < count; i++) fetch_queue(i, g_state.printers[i].id);
+            for (int i = 0; i < count; i++) {
+                fetch_queue(i, g_state.printers[i].id);
+                fetch_print_needs(i);
+            }
             last_queue = millis();
         }
         if (force || now - last_inventory > INVENTORY_EVERY_MS) {

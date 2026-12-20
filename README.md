@@ -22,9 +22,29 @@ The screenshots come from the real UI code (`tools/sim/render.sh`).
 - It shows each active printer in Bambuddy as a tab in the header (a maximum of 4).
 - The **Status** tab shows the state, the job name, the progress, the time left and the temperatures.
 - The **Queue** tab shows the jobs that wait. Tap a job to start it.
+- The **Filament** tab shows each AMS slot: the color, the material, a bar and the grams left. It also shows the AMS humidity.
+- The Filament tab marks the slot that prints now. The bar is orange below 250 g and red below 100 g.
+- The Filament tab checks the next job. It shows if the AMS has enough filament for each color of the job.
+- During a print, the **Status** tab shows if the print will finish. If a spool is too short, it shows the progress (%) where the spool becomes empty.
 - The header icon shows the connection. Green is OK. Orange means that Bambuddy does not answer. Red means no Wi-Fi.
 - The screen dims after 1 minute. The backlight goes off after 2 minutes. A tap turns it on again.
 - The tap that turns the screen on does not push a button.
+
+### Filament checks need the print file
+
+The filament checks use the sliced file of the print. Bambuddy has this file only in these conditions:
+
+- You send the print with **Send > External** in Bambu Studio, or with OrcaSlicer.
+- You start the print from the Bambuddy queue.
+
+If you use **Print** in Bambu Studio, the printer keeps the file in its internal memory, and Bambuddy cannot read it.
+The display then shows only the grams of the slot that prints now.
+
+Bambuddy subtracts the used grams when a print ends. During a print, the grams on the display are the grams at the start of the print.
+
+| Filament tab | Next job is too short | Print will not finish |
+|---|---|---|
+| ![Filament](docs/screenshots/en_filament.png) | ![Next job short](docs/screenshots/en_filament_multi.png) | ![Runs out](docs/screenshots/en_print_short.png) |
 
 ## Parts
 

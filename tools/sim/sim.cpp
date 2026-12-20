@@ -87,6 +87,10 @@ static void base_state() {
         strlcpy(s.material, sl[i].mat, sizeof(s.material));
         strlcpy(s.color_name, sl[i].name, sizeof(s.color_name));
     }
+    // Current print: Bambuddy has its file; 2 filaments, mapped to slots 1 and 3
+    a.archive_id = 7; a.cur_need_archive = 7; a.cur_need_count = 2;
+    a.cur_need[0] = {1, "PLA", 0x228B22, 140.0f, 0};
+    a.cur_need[1] = {2, "PLA", 0x8B0000, 35.0f, 2};
     add_queue(0, 11, "Cable_clips_x8", 47, 12.4f, "PLA");
     add_queue(0, 12, "Phone_stand", 136, 58.2f, "PETG");
     add_queue(0, 13, "Gridfinity_bin_2x3", 94, 41.0f, "PLA");
@@ -214,6 +218,18 @@ int main(int argc, char **argv) {
         tap_tab(1);
     } else if (sc == "filament") {
         tap_tab(2);
+    } else if (sc == "filament_multi") {
+        // Next job has 2 colours; the red one is short
+        PrinterInfo &a = g.printers[0];
+        a.next_need_item = 11; a.next_need_count = 2;
+        a.next_need[0] = {1, "PLA", 0x2B2B2B, 60.0f, -1};
+        a.next_need[1] = {2, "PLA", 0x8B0000, 410.0f, -1};
+        g.version++;
+        tap_tab(2);
+    } else if (sc == "print_short") {
+        g.printers[0].cur_need[0].grams = 520.0f;  // slot 1 has 396 g
+        g.version++;
+        run(200);
     } else if (sc == "queue_item") {
         tap_tab(1);
         tap_text("Phone_stand");
