@@ -33,19 +33,24 @@
 #endif
 
 // Touch calibration: raw XPT2046 values at the screen edges. The on-screen calibration
-// (env `tpm40-cal`, or when nothing is saved yet) measures them and saves them in NVS
-// (Preferences namespace "touch"). These defaults come from one rough corner test.
+// (env `tpm40-cal`) measures them and saves them in NVS (Preferences namespace "touch2").
 #include <Preferences.h>
 #define TOUCH_MIN_PRESSURE 300  // z1 below this is noise or a very light touch
 
-static float s_raw_x_left = 3480, s_raw_x_right = 670;  // raw X falls from left to right
-static float s_raw_y_top = 3900, s_raw_y_bottom = 400;  // raw Y falls from top to bottom
+// Screen X follows one raw axis and screen Y the other. On this panel they are swapped
+// (measured 2026-12-19 with the on-screen calibration: raw Y grows left to right, raw X grows
+// top to bottom). Defaults are those measured values, extrapolated to the screen edges.
+static bool s_touch_swap = true;
+static float s_raw_left = 365, s_raw_right = 3698;  // raw value along screen X
+static float s_raw_top = 430, s_raw_bottom = 3568;  // raw value along screen Y
 
 static inline int touch_clamp(float v, int hi) { return v < 0 ? 0 : (v > hi ? hi : (int)(v + 0.5f)); }
 
 static inline void touch_raw_to_screen(int raw_x, int raw_y, int &x, int &y) {
-    float fx = (raw_x - s_raw_x_left) * (SCREEN_W - 1) / (s_raw_x_right - s_raw_x_left);
-    float fy = (raw_y - s_raw_y_top) * (SCREEN_H - 1) / (s_raw_y_bottom - s_raw_y_top);
+    float a = s_touch_swap ? raw_y : raw_x;  // along screen X
+    float b = s_touch_swap ? raw_x : raw_y;  // along screen Y
+    float fx = (a - s_raw_left) * (SCREEN_W - 1) / (s_raw_right - s_raw_left);
+    float fy = (b - s_raw_top) * (SCREEN_H - 1) / (s_raw_bottom - s_raw_top);
     x = touch_clamp(fx, SCREEN_W - 1);
     y = touch_clamp(fy, SCREEN_H - 1);
 }
@@ -91,15 +96,17 @@ static bool tpm40_sample(int32_t *x, int32_t *y) {
 // Raw touch point for the LVGL input callback.
 static inline bool tpm40_touch_raw(int32_t *x, int32_t *y) { return tpm40_sample(x, y); }
 
+// Namespace "touch2": values from the first calibration code (no axis swap) are ignored.
 static bool tpm40_load_calibration() {
     Preferences p;
-    p.begin("touch", true);
-    bool ok = p.isKey("xl");
+    p.begin("touch2", true);
+    bool ok = p.isKey("l");
     if (ok) {
-        s_raw_x_left = p.getFloat("xl");
-        s_raw_x_right = p.getFloat("xr");
-        s_raw_y_top = p.getFloat("yt");
-        s_raw_y_bottom = p.getFloat("yb");
+        s_touch_swap = p.getBool("swap");
+        s_raw_left = p.getFloat("l");
+        s_raw_right = p.getFloat("r");
+        s_raw_top = p.getFloat("t");
+        s_raw_bottom = p.getFloat("b");
     }
     p.end();
     return ok;

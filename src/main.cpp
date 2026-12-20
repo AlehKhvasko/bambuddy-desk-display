@@ -55,6 +55,13 @@ static void touch_cb(lv_indev_t *, lv_indev_data_t *data) {
 #endif
     if (pressed) {
         touch_raw_to_screen(rx, ry, x, y);
+#ifdef TOUCH_DEBUG
+        static uint32_t s_last_touch_log = 0;
+        if (millis() - s_last_touch_log > 200) {
+            s_last_touch_log = millis();
+            Serial.printf("touch: raw %ld,%ld -> screen %d,%d (power %d)\n", (long)rx, (long)ry, x, y, (int)power);
+        }
+#endif
         last_pressed_ms = millis();
         last_x = x;
         last_y = y;
@@ -212,25 +219,32 @@ static void tpm40_calibrate() {
         tpm40_wait_press(rx[i], ry[i]);
         Serial.printf("cal point %d: screen %d,%d raw %ld,%ld\n", i + 1, tx[i], ty[i], (long)rx[i], (long)ry[i]);
     }
-    // Left/right from the two crosses on each side, top/bottom likewise; then extrapolate
-    // from the crosses (at M) to the screen edges (0 and W-1 / H-1).
-    float raw_l = (rx[0] + rx[3]) / 2.0f, raw_r = (rx[1] + rx[2]) / 2.0f;
-    float raw_t = (ry[0] + ry[1]) / 2.0f, raw_b = (ry[2] + ry[3]) / 2.0f;
+    // Which raw axis moves with screen X? Compare the change from left to right crosses.
+    float dx_raw_x = fabsf((rx[1] + rx[2]) - (rx[0] + rx[3]));
+    float dx_raw_y = fabsf((ry[1] + ry[2]) - (ry[0] + ry[3]));
+    s_touch_swap = dx_raw_y > dx_raw_x;
+    int32_t *ax = s_touch_swap ? ry : rx;  // raw values along screen X
+    int32_t *ay = s_touch_swap ? rx : ry;  // raw values along screen Y
+    // Average the two crosses on each side, then extrapolate from the crosses (at M) to
+    // the screen edges (0 and W-1 / H-1).
+    float raw_l = (ax[0] + ax[3]) / 2.0f, raw_r = (ax[1] + ax[2]) / 2.0f;
+    float raw_t = (ay[0] + ay[1]) / 2.0f, raw_b = (ay[2] + ay[3]) / 2.0f;
     float per_px_x = (raw_r - raw_l) / float(SCREEN_W - 1 - 2 * M);
     float per_px_y = (raw_b - raw_t) / float(SCREEN_H - 1 - 2 * M);
-    s_raw_x_left = raw_l - M * per_px_x;
-    s_raw_x_right = raw_r + M * per_px_x;
-    s_raw_y_top = raw_t - M * per_px_y;
-    s_raw_y_bottom = raw_b + M * per_px_y;
+    s_raw_left = raw_l - M * per_px_x;
+    s_raw_right = raw_r + M * per_px_x;
+    s_raw_top = raw_t - M * per_px_y;
+    s_raw_bottom = raw_b + M * per_px_y;
     Preferences p;
-    p.begin("touch", false);
-    p.putFloat("xl", s_raw_x_left);
-    p.putFloat("xr", s_raw_x_right);
-    p.putFloat("yt", s_raw_y_top);
-    p.putFloat("yb", s_raw_y_bottom);
+    p.begin("touch2", false);
+    p.putBool("swap", s_touch_swap);
+    p.putFloat("l", s_raw_left);
+    p.putFloat("r", s_raw_right);
+    p.putFloat("t", s_raw_top);
+    p.putFloat("b", s_raw_bottom);
     p.end();
-    Serial.printf("cal saved: x_left=%.0f x_right=%.0f y_top=%.0f y_bottom=%.0f\n", s_raw_x_left, s_raw_x_right,
-                  s_raw_y_top, s_raw_y_bottom);
+    Serial.printf("cal saved: swap=%d left=%.0f right=%.0f top=%.0f bottom=%.0f\n", (int)s_touch_swap, s_raw_left,
+                  s_raw_right, s_raw_top, s_raw_bottom);
     tft.fillScreen(TFT_BLACK);
     tft.setTextColor(TFT_GREEN);
     tft.drawCenterString("Calibration saved", SCREEN_W / 2, SCREEN_H / 2 - 12, &fonts::Font4);
@@ -271,7 +285,7 @@ void setup() {
 #ifdef TOUCH_CALIBRATE
     tpm40_calibrate();
 #else
-    if (!tpm40_load_calibration()) tpm40_calibrate();
+    tpm40_load_calibration();  // keeps the measured defaults when nothing is saved
 #endif
 #endif
 
