@@ -36,7 +36,7 @@ static uint32_t s_queue_sig = 0;
 static uint32_t s_fil_sig = 0;
 
 static lv_obj_t *printer_bar, *net_icon, *tabview, *tab_status, *tab_queue, *queue_list;
-static lv_obj_t *tab_fil, *lbl_ams, *fil_list, *lbl_next;
+static lv_obj_t *tab_fil, *lbl_ams, *fil_list, *lbl_next, *lbl_title;
 static lv_obj_t *lbl_state, *lbl_job, *bar_progress, *lbl_pct, *lbl_info, *lbl_temp, *lbl_fil;
 static lv_obj_t *btn_a, *btn_b, *lbl_a, *lbl_b, *toast;
 static lv_timer_t *toast_timer;
@@ -185,6 +185,24 @@ static void queue_item_cb(lv_event_t *e) {
 
 // ---------------------------------------------------------------- refresh
 
+// One printer: a small title instead of the selector bar, and more room for the tabs.
+static void apply_header(bool single) {
+    static int last = -1;
+    if ((int)single == last) return;
+    last = single;
+    int h = single ? 26 : 36;
+    if (single) {
+        lv_obj_add_flag(printer_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(printer_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_align(net_icon, LV_ALIGN_TOP_RIGHT, -8, single ? 3 : 8);
+    lv_obj_set_pos(tabview, 0, h);
+    lv_obj_set_size(tabview, UI_W, UI_H - h);
+}
+
 static void update_printer_bar() {
     static bool last_api_ok = false;
     bool changed = printer_map_count != S.printer_count || last_api_ok != S.api_ok;
@@ -206,6 +224,8 @@ static void update_printer_bar() {
         return;
     }
     if (s_sel >= S.printer_count) s_sel = 0;
+    apply_header(S.printer_count == 1);
+    lv_label_set_text(lbl_title, printer_names[0]);
     lv_buttonmatrix_set_map(printer_bar, printer_map);
     lv_buttonmatrix_set_button_ctrl_all(printer_bar, LV_BUTTONMATRIX_CTRL_CHECKABLE);
     lv_buttonmatrix_set_button_ctrl(printer_bar, s_sel, LV_BUTTONMATRIX_CTRL_CHECKED);
@@ -299,8 +319,14 @@ static FilCheck check_needs(const PrinterInfo &p, const FilNeed *needs, int n) {
     return c;
 }
 
+static int show_next_job_check(const PrinterInfo &p, lv_obj_t *lbl);
+
 // Status tab: will the print that runs now finish with the filament in the AMS?
 static void update_print_filament_line(const PrinterInfo &p, bool busy) {
+    if (!busy) {  // idle: can the next job print?
+        show_next_job_check(p, lbl_fil);
+        return;
+    }
     static char line[96];
     lv_color_t col = lv_color_hex(0xA0A0A0);
     line[0] = 0;
@@ -329,65 +355,76 @@ static void update_print_filament_line(const PrinterInfo &p, bool busy) {
     lv_obj_set_style_text_color(lbl_fil, col, 0);
 }
 
+// The next queued job: the one "Start next" would start.
+static const QueueItem *next_queue_item() {
+    int qn = S.queue_count[s_sel];
+    for (int i = 0; i < qn; i++)
+        if (S.queue[s_sel][i].manual_start) return &S.queue[s_sel][i];
+    return qn ? &S.queue[s_sel][0] : nullptr;
+}
+
+enum { CHECK_NONE, CHECK_OK, CHECK_WARN, CHECK_BAD };
+
 // Can the next job print with what is loaded? Exact per filament when Bambuddy has the
 // sliced file; else a rough check with the job's total grams and main material.
-static void update_next_job_line(const PrinterInfo &p) {
-    int qn = S.queue_count[s_sel];
-    const QueueItem *q = nullptr;
-    for (int i = 0; i < qn && !q; i++)
-        if (S.queue[s_sel][i].manual_start) q = &S.queue[s_sel][i];
-    if (!q && qn) q = &S.queue[s_sel][0];
-    static char line[96];
-    lv_color_t c = lv_palette_main(LV_PALETTE_GREEN);
-
-    if (q && p.next_need_item == q->id && p.next_need_count > 0) {
+static int next_job_check(const PrinterInfo &p, char *line, size_t n, lv_color_t *col) {
+    const QueueItem *q = next_queue_item();
+    if (!q) return CHECK_NONE;
+    if (p.next_need_item == q->id && p.next_need_count > 0) {
         FilCheck k = check_needs(p, p.next_need, p.next_need_count);
         if (k.missing) {
-            snprintf(line, sizeof(line), STR_FMT_NEXT_MISSING, k.missing->grams, k.missing->type);
-            c = lv_palette_main(LV_PALETTE_RED);
-        } else if (k.short_slot) {
-            snprintf(line, sizeof(line), STR_FMT_NEXT_SLOT_SHORT, slot_number(p, k.short_slot), k.short_need->grams,
-                     k.short_slot->remain_g);
-            c = lv_palette_main(LV_PALETTE_ORANGE);
-        } else if (!k.any) {
-            lv_obj_add_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
-            return;
-        } else if (p.next_need_count == 1) {
-            snprintf(line, sizeof(line), STR_FMT_NEXT_OK, k.total_g, p.next_need[0].type, slot_number(p, k.min_slot));
-        } else {
-            snprintf(line, sizeof(line), STR_FMT_NEXT_ALL_OK, k.total_g, p.next_need_count);
+            snprintf(line, n, STR_FMT_NEXT_MISSING, k.missing->grams, k.missing->type);
+            *col = lv_palette_main(LV_PALETTE_RED);
+            return CHECK_BAD;
         }
-        lv_label_set_text(lbl_next, line);
-        lv_obj_set_style_text_color(lbl_next, c, 0);
-        lv_obj_remove_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
-        return;
+        if (k.short_slot) {
+            snprintf(line, n, STR_FMT_NEXT_SLOT_SHORT, slot_number(p, k.short_slot), k.short_need->grams,
+                     k.short_slot->remain_g);
+            *col = lv_palette_main(LV_PALETTE_ORANGE);
+            return CHECK_WARN;
+        }
+        if (!k.any) return CHECK_NONE;
+        if (p.next_need_count == 1)
+            snprintf(line, n, STR_FMT_NEXT_OK, k.total_g, p.next_need[0].type, slot_number(p, k.min_slot));
+        else
+            snprintf(line, n, STR_FMT_NEXT_ALL_OK, k.total_g, p.next_need_count);
+        *col = lv_palette_main(LV_PALETTE_GREEN);
+        return CHECK_OK;
     }
-
-    if (!q || q->grams <= 0 || !q->filament[0]) {
-        lv_obj_add_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
+    if (q->grams <= 0 || !q->filament[0]) return CHECK_NONE;
     const SpoolSlot *best = nullptr;
-    bool known = false;
     for (int i = 0; i < p.slot_count; i++) {
         const SpoolSlot &sl = p.slots[i];
-        if (!sl.exists || !same_material(sl.material, q->filament)) continue;
-        if (sl.remain_g < 0) continue;
-        known = true;
+        if (!sl.exists || sl.remain_g < 0 || !same_material(sl.material, q->filament)) continue;
         if (!best || sl.remain_g > best->remain_g) best = &sl;
     }
     if (best && best->remain_g >= q->grams) {
-        snprintf(line, sizeof(line), STR_FMT_NEXT_OK, q->grams, q->filament, slot_number(p, best));
-    } else if (known) {
-        snprintf(line, sizeof(line), STR_FMT_NEXT_SHORT, q->grams, q->filament, best->remain_g);
-        c = lv_palette_main(LV_PALETTE_ORANGE);
-    } else {
-        snprintf(line, sizeof(line), STR_FMT_NEXT_MISSING, q->grams, q->filament);
-        c = lv_palette_main(LV_PALETTE_RED);
+        snprintf(line, n, STR_FMT_NEXT_OK, q->grams, q->filament, slot_number(p, best));
+        *col = lv_palette_main(LV_PALETTE_GREEN);
+        return CHECK_OK;
     }
-    lv_label_set_text(lbl_next, line);
-    lv_obj_set_style_text_color(lbl_next, c, 0);
-    lv_obj_remove_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
+    if (best) {
+        snprintf(line, n, STR_FMT_NEXT_SHORT, q->grams, q->filament, best->remain_g);
+        *col = lv_palette_main(LV_PALETTE_ORANGE);
+        return CHECK_WARN;
+    }
+    snprintf(line, n, STR_FMT_NEXT_MISSING, q->grams, q->filament);
+    *col = lv_palette_main(LV_PALETTE_RED);
+    return CHECK_BAD;
+}
+
+// Shows the next job check in a label; returns the check result.
+static int show_next_job_check(const PrinterInfo &p, lv_obj_t *lbl) {
+    static char line[96];
+    lv_color_t col = lv_color_hex(0xA0A0A0);
+    int r = next_job_check(p, line, sizeof(line), &col);
+    if (r == CHECK_NONE) {
+        lv_label_set_text(lbl, "");
+        return r;
+    }
+    lv_label_set_text(lbl, line);
+    lv_obj_set_style_text_color(lbl, col, 0);
+    return r;
 }
 
 static void add_slot_row(const SpoolSlot &sl, int number, bool active) {
@@ -460,28 +497,37 @@ static void update_filament() {
 
     if (p.ams_humidity >= 0) {
         static char env[64];
-        snprintf(env, sizeof(env), STR_FMT_AMS_ENV, p.ams_count, p.ams_humidity, p.ams_temp);
+        snprintf(env, sizeof(env), STR_FMT_AMS_ENV, p.ams_humidity, p.ams_temp);
         lv_label_set_text(lbl_ams, env);
     } else {
         lv_label_set_text(lbl_ams, STR_NO_AMS);
     }
-    update_next_job_line(p);
+    int next = show_next_job_check(p, lbl_next);
+
+    // The tab warns only when action is needed: a spool is almost empty (red), or the
+    // next job does not fit. Orange spools alone do not light it, so it stays meaningful.
+    bool alarm = next == CHECK_WARN || next == CHECK_BAD;
+    for (int i = 0; i < p.slot_count; i++) {
+        const SpoolSlot &sl = p.slots[i];
+        if (sl.exists && sl.remain_g >= 0 && sl.remain_g < FIL_EMPTY_G) alarm = true;
+    }
+    static int last_alarm = -1;
+    if (alarm != last_alarm) {
+        last_alarm = alarm;
+        lv_tabview_rename_tab(tabview, 2, alarm ? STR_TAB_FILAMENT " " LV_SYMBOL_WARNING : STR_TAB_FILAMENT);
+    }
 
     // Rebuild the rows only when something on them changed.
     uint32_t sig = 2166136261u ^ (uint32_t)(s_sel + 1) ^ ((uint32_t)p.slot_count << 24);
-    bool low = false;
     for (int i = 0; i < p.slot_count; i++) {
         const SpoolSlot &sl = p.slots[i];
         sig = (sig ^ (uint32_t)sl.gid ^ sl.rgb ^ ((uint32_t)sl.exists << 30)) * 16777619u;
         sig = (sig ^ (uint32_t)(int)sl.remain_g ^ (uint32_t)(uint8_t)sl.color_name[0]) * 16777619u;
         sig = (sig ^ (uint32_t)(uint8_t)sl.material[0]) * 16777619u;
-        if (sl.exists && sl.remain_g >= 0 && sl.remain_g < FIL_LOW_G) low = true;
     }
     sig = (sig ^ (uint32_t)(printing ? p.tray_now + 1 : 0)) * 16777619u;
     if (sig == s_fil_sig) return;
     s_fil_sig = sig;
-
-    lv_tabview_rename_tab(tabview, 2, low ? STR_TAB_FILAMENT " " LV_SYMBOL_WARNING : STR_TAB_FILAMENT);
     lv_obj_clean(fil_list);
     for (int i = 0; i < p.slot_count; i++)
         add_slot_row(p.slots[i], i + 1, printing && p.slots[i].gid == p.tray_now);
@@ -539,8 +585,9 @@ static void update_status() {
     } else {
         lv_obj_add_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text(lbl_pct, "");
-        if (qn)
-            snprintf(buf, sizeof(buf), LV_SYMBOL_LIST " " STR_FMT_QUEUE_COUNT, qn);
+        const QueueItem *next = next_queue_item();
+        if (next)
+            snprintf(buf, sizeof(buf), LV_SYMBOL_LIST " " STR_FMT_NEXT_NAME, next->name, qn);
         else
             buf[0] = 0;
         lv_label_set_text(lbl_info, buf);
@@ -734,6 +781,13 @@ void ui_begin(lv_display_t *disp) {
     lv_obj_set_style_text_color(net_icon, lv_palette_main(LV_PALETTE_RED), 0);
     lv_obj_align(net_icon, LV_ALIGN_TOP_RIGHT, -8, 8);
 
+    lbl_title = lv_label_create(scr);
+    lv_obj_set_style_text_font(lbl_title, &font_hu_18, 0);
+    lv_obj_set_style_text_color(lbl_title, lv_palette_main(LV_PALETTE_GREEN), 0);
+    lv_obj_set_pos(lbl_title, 10, 4);
+    lv_label_set_text(lbl_title, "");
+    lv_obj_add_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+
     tabview = lv_tabview_create(scr);
     lv_obj_set_pos(tabview, 0, 36);
     lv_obj_set_size(tabview, UI_W, UI_H - 36);
@@ -784,8 +838,7 @@ void ui_begin(lv_display_t *disp) {
     lv_obj_set_style_pad_row(fil_list, 2, 0);
     lv_obj_set_scroll_dir(fil_list, LV_DIR_VER);
     lbl_next = make_label(tab_fil, &font_hu_14, 0, 142, 304);
-    lv_obj_set_height(lbl_next, 18);  // one line; long spool names end with "..."
-    lv_obj_add_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_height(lbl_next, 18);  // one line; long names end with "..."
 
     // Toast: short feedback line on the top layer, auto-hides.
     toast = lv_label_create(lv_layer_top());
@@ -794,7 +847,7 @@ void ui_begin(lv_display_t *disp) {
     lv_obj_set_style_bg_opa(toast, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(toast, 10, 0);
     lv_obj_set_style_radius(toast, 8, 0);
-    lv_obj_align(toast, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_align(toast, LV_ALIGN_TOP_MID, 0, 4);  // over the header, never over the buttons
     lv_obj_add_flag(toast, LV_OBJ_FLAG_HIDDEN);
     toast_timer = lv_timer_create(toast_hide_cb, 3500, nullptr);
     lv_timer_pause(toast_timer);

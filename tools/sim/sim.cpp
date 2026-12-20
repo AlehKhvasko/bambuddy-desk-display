@@ -226,6 +226,15 @@ int main(int argc, char **argv) {
         a.next_need[1] = {2, "PLA", 0x8B0000, 410.0f, -1};
         g.version++;
         tap_tab(2);
+    } else if (sc == "single") {
+        // One printer, idle, jobs in the queue: compact header + next job check
+        g.printer_count = 1;
+        PrinterInfo &a = g.printers[0];
+        strlcpy(a.name, "3D Forge", sizeof(a.name));
+        strlcpy(a.state, "IDLE", sizeof(a.state));
+        a.job[0] = 0; a.nozzle = 28; a.nozzle_target = 0; a.bed = 26; a.bed_target = 0;
+        g.version++;
+        run(200);
     } else if (sc == "print_short") {
         g.printers[0].cur_need[0].grams = 520.0f;  // slot 1 has 396 g
         g.version++;

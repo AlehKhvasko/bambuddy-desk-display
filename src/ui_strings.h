@@ -26,7 +26,8 @@
 #define STR_QUEUE_LIST_EMPTY   "Nincs várakozó nyomtatás."
 #define STR_UNNAMED            "névtelen"
 #define STR_TAB_FILAMENT       "Filament"
-#define STR_FMT_AMS_ENV        "AMS %d   páratartalom %d%%   %.0f°C"
+#define STR_FMT_NEXT_NAME      "Következő: %s  (%d a sorban)"
+#define STR_FMT_AMS_ENV        "AMS   páratartalom %d%%   %.0f°C"
 #define STR_NO_AMS             "Nincs AMS adat."
 #define STR_EMPTY_SLOT         "üres"
 #define STR_FMT_NEXT_OK        "Következő %.0f g %s: OK (%d. tálca)"
@@ -98,7 +99,7 @@
 #define STR_RESUMED            "Folytatva"
 #define STR_STOPPED            "Leállítva"
 #define STR_PLATE_ACKED        "Tálca nyugtázva"
-#define STR_STARTED            "Elindítva, a Bambuddy küldi a nyomtatóra"
+#define STR_STARTED            "Elindítva"
 #define STR_FMT_ERROR          "Hiba (%d)"
 
 #else  // English (default)
@@ -112,7 +113,8 @@
 #define STR_QUEUE_LIST_EMPTY   "No jobs waiting."
 #define STR_UNNAMED            "unnamed"
 #define STR_TAB_FILAMENT       "Filament"
-#define STR_FMT_AMS_ENV        "AMS %d   humidity %d%%   %.0f°C"
+#define STR_FMT_NEXT_NAME      "Next: %s  (%d queued)"
+#define STR_FMT_AMS_ENV        "AMS   humidity %d%%   %.0f°C"
 #define STR_NO_AMS             "No AMS data."
 #define STR_EMPTY_SLOT         "empty"
 #define STR_FMT_NEXT_OK        "Next job %.0f g %s: OK (slot %d)"
@@ -184,7 +186,7 @@
 #define STR_RESUMED            "Resumed"
 #define STR_STOPPED            "Stopped"
 #define STR_PLATE_ACKED        "Plate acknowledged"
-#define STR_STARTED            "Started, Bambuddy is sending it to the printer"
+#define STR_STARTED            "Started"
 #define STR_FMT_ERROR          "Error (%d)"
 
 #endif
