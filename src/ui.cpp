@@ -185,6 +185,13 @@ static void queue_item_cb(lv_event_t *e) {
 
 // ---------------------------------------------------------------- refresh
 
+// Tabs switch when the finger goes down, not when it lifts (LVGL's default): this
+// feels much quicker on a resistive panel, where a release is detected late.
+static void tab_pressed_cb(lv_event_t *e) {
+    lv_obj_t *btn = (lv_obj_t *)lv_event_get_current_target(e);
+    lv_tabview_set_active(tabview, lv_obj_get_index_by_type(btn, &lv_button_class), LV_ANIM_OFF);
+}
+
 // One printer: a small title instead of the selector bar, and more room for the tabs.
 static void apply_header(bool single) {
     static int last = -1;
@@ -804,6 +811,9 @@ void ui_begin(lv_display_t *disp) {
     lv_obj_set_style_pad_all(tab_fil, 8, 0);
     lv_obj_set_style_pad_top(tab_fil, 4, 0);
     lv_obj_remove_flag(tab_fil, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *bar = lv_tabview_get_tab_bar(tabview);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(bar); i++)
+        lv_obj_add_event_cb(lv_obj_get_child(bar, i), tab_pressed_cb, LV_EVENT_PRESSED, nullptr);
 
     // Status tab: absolute positions inside a 304x160 content area.
     lbl_state = make_label(tab_status, &font_hu_18, 0, 0, 304);

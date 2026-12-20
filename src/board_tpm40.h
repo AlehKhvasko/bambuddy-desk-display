@@ -35,7 +35,10 @@
 // Touch calibration: raw XPT2046 values at the screen edges. The on-screen calibration
 // (env `tpm40-cal`) measures them and saves them in NVS (Preferences namespace "touch2").
 #include <Preferences.h>
-#define TOUCH_MIN_PRESSURE 300  // z1 below this is noise or a very light touch
+#include <algorithm>
+// z1 below this is noise. Light finger taps measured 100-250 (2026-12-19), so the
+// limit is low; broken readings are rejected by their edge values instead (see below).
+#define TOUCH_MIN_PRESSURE 100
 
 // Screen X follows one raw axis and screen Y the other. On this panel they are swapped
 // (measured 2026-12-19 with the on-screen calibration: raw Y grows left to right, raw X grows
@@ -96,21 +99,49 @@ static bool tpm40_sample(int32_t *x, int32_t *y) {
     }
     digitalWrite(PIN_TOUCH_CS, LOW);
     uint16_t z1 = tpm40_xpt_read(0xB0);
-    uint32_t sx = 0, sy = 0;
-    for (int i = 0; i < 3; i++) {
-        sx += tpm40_xpt_read(0xD0);
-        sy += tpm40_xpt_read(0x90);
+    uint16_t z2 = tpm40_xpt_read(0xC0);
+    // Median of 5: a resistive panel gives single wild readings, most at the edges.
+    uint16_t xs[5], ys[5];
+    for (int i = 0; i < 5; i++) {
+        xs[i] = tpm40_xpt_read(0xD0);
+        ys[i] = tpm40_xpt_read(0x90);
     }
     tpm40_xpt_read(0x80);  // power down, T_IRQ enabled again
     digitalWrite(PIN_TOUCH_CS, HIGH);
-    if (z1 < TOUCH_MIN_PRESSURE || sx == 0 || sy == 0) return false;
-    *x = sx / 3;
-    *y = sy / 3;
+    std::sort(xs, xs + 5);
+    std::sort(ys, ys + 5);
+    // Readings taken while the finger lands or lifts sit at the ends of the range.
+    if (z1 < TOUCH_MIN_PRESSURE || z2 > 4000) return false;
+    if (xs[2] < 50 || xs[2] > 4050 || ys[2] < 50 || ys[2] > 4050) return false;
+    *x = xs[2];
+    *y = ys[2];
     return true;
 }
 
-// Raw touch point for the LVGL input callback.
-static inline bool tpm40_touch_raw(int32_t *x, int32_t *y) { return tpm40_sample(x, y); }
+// Raw touch point for the LVGL input callback. The first sample of a press comes
+// while the pressure still builds and is often far off; LVGL then sees a finger that
+// moves more than its scroll limit and drops the click. So that sample is skipped,
+// and later samples are smoothed.
+static inline bool tpm40_touch_raw(int32_t *x, int32_t *y) {
+    static bool s_down = false;
+    static int32_t s_x, s_y;
+    int32_t nx, ny;
+    if (!tpm40_sample(&nx, &ny)) {
+        s_down = false;
+        return false;
+    }
+    if (!s_down) {  // first sample of this press
+        s_down = true;
+        s_x = nx;
+        s_y = ny;
+        return false;
+    }
+    s_x = (s_x + nx) / 2;
+    s_y = (s_y + ny) / 2;
+    *x = s_x;
+    *y = s_y;
+    return true;
+}
 
 // Namespace "touch2": values from the first calibration code (no axis swap) are ignored.
 static bool tpm40_load_calibration() {

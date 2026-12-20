@@ -309,6 +309,7 @@ void setup() {
     lv_indev_set_read_cb(touch, touch_cb);
     lv_indev_set_scroll_limit(touch, 30);  // finger jitter must not turn a tap into a scroll
     lv_indev_set_long_press_time(touch, 600);
+    lv_timer_set_period(lv_indev_get_read_timer(touch), 15);  // quicker response than the 30 ms default
 
     ui_begin(disp);
     net_begin();
