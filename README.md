@@ -1,176 +1,203 @@
-# Bambuddy Touch Display for ESP32-S3 (LCDWIKI ES3C28P)
+# Bambuddy desk display
 
-A small wall/desk controller for [Bambuddy](https://github.com/maziggy/bambuddy), the self-hosted
-print archive and queue manager for Bambu Lab printers. It runs on a cheap 2.8" ESP32-S3 touch
-panel and lets you see what your printers are doing and **start the next queued print with one
-tap**: no phone, no laptop.
+This is a small touch screen for your desk. It shows the status of your Bambu Lab printer.
+It gets the data from [Bambuddy](https://github.com/maziggy/bambuddy), a self-hosted print manager.
+
+The screen is a 2.8" SPI module (TPM40-2.8, ILI9341 display, XPT2046 touch).
+The controller is an ESP32-S3-N16R8 board.
+
+This project is a fork of
+[bambuddy-esp32s3-es3c28p-display](https://github.com/BenjaminCs/bambuddy-esp32s3-es3c28p-display)
+by BenjaminCs. The original firmware is for the LCDWIKI ES3C28P board.
+This fork adds the TPM40-2.8 module on jumper wires, touch calibration and plain HTTP.
 
 | Printing | Queue | Start a job |
 |---|---|---|
 | ![Printing](docs/screenshots/en_status.png) | ![Queue](docs/screenshots/en_queue.png) | ![Start a queued job](docs/screenshots/en_queue_item.png) |
-| **Plate needs clearing** | **One tap: plate clear + next job** | **Second printer** |
-| ![Finished, waiting for plate clear](docs/screenshots/en_finished.png) | ![Confirm](docs/screenshots/en_confirm_next.png) | ![X2D idle](docs/screenshots/en_x2d.png) |
 
-All screenshots (English and Hungarian, every state): [docs/screenshots](docs/screenshots).
-They are rendered from the real UI code by `tools/sim/render.sh`, not mock-ups.
+The screenshots come from the real UI code (`tools/sim/render.sh`).
 
-## Features
+## What the display does
 
-- **Every active printer in Bambuddy** shows up as a tab in the header (up to 4). Add a printer in
-  Bambuddy and it appears on the display without touching the firmware.
-- **Status tab:** state, job name, progress, time left, layer, nozzle and bed temperatures.
-  The buttons change with the state:
-  - printing: **Pause / Resume** and **Stop** (Stop asks for confirmation);
-  - idle: **Start next**, which starts the first queued job that waits for a manual start;
-  - waiting for the plate to be cleared: **Plate clear, start next** acknowledges the empty
-    plate and starts the next job in one go.
-- **Queue tab:** pending jobs with estimated time and filament. Tap one to start it. If Bambuddy
-  reports the spool may run short, the display asks before starting anyway.
-- Header icon: green = OK, orange = Bambuddy not answering, red = no Wi-Fi.
-- Dims after 1 minute, backlight off after 2. Wakes up by itself when a print finishes,
-  fails, pauses or reports an error. The touch that wakes it never presses a button.
-- HTTPS with certificate validation, a scoped Bambuddy API key, over-the-air updates.
-- English UI by default, Hungarian included. More languages: [src/ui_strings.h](src/ui_strings.h).
+- It shows each active printer in Bambuddy as a tab in the header (a maximum of 4).
+- The **Status** tab shows the state, the job name, the progress, the time left and the temperatures.
+- The **Queue** tab shows the jobs that wait. Tap a job to start it.
+- The header icon shows the connection. Green is OK. Orange means that Bambuddy does not answer. Red means no Wi-Fi.
+- The screen dims after 1 minute. The backlight goes off after 2 minutes. A tap turns it on again.
+- The tap that turns the screen on does not push a button.
 
-## What you need
+> **WARNING: Do not touch Pause or Stop when you only want to test the touch.**
+> These buttons control the real printer. Pause can stop the print immediately.
 
-| Item | Notes |
+## Parts
+
+| Part | Notes |
 |---|---|
-| **LCDWIKI ES3C28P** 2.8" ESP32-S3 display (touch version) | See [docs/HARDWARE.md](docs/HARDWARE.md) for the exact model and how to recognise it |
-| USB-C cable (data, not charge-only) | For the first flash and power |
-| Bambuddy reachable over **HTTPS** from the display's network | Tested with Bambuddy 1.2.5.7 |
+| ESP32-S3-N16R8 board (DevKitC type) | 16 MB flash, 8 MB PSRAM |
+| 2.8" TFT SPI 240x320 V1.2 module (TPM40-2.8) | ILI9341 display, XPT2046 touch |
+| 14 jumper wires (female to female) | Use short wires |
+| USB cable (data, not only power) | |
+| A computer that runs Bambuddy on your network | Tested with Bambuddy on Unraid |
 | 2.4 GHz Wi-Fi | The ESP32-S3 has no 5 GHz radio |
+
+## Wiring
+
+```
+  Display module        ESP32-S3
+  --------------        --------
+  VCC          ------>  3V3
+  GND          ------>  GND
+  CS           ------>  GPIO 10
+  RESET        ------>  GPIO 8
+  DC           ------>  GPIO 9
+  SDI (MOSI)   ------>  GPIO 11
+  SCK          ------>  GPIO 12
+  LED          ------>  GPIO 7
+  SDO (MISO)            (do not connect)
+
+  T_CLK        ------>  GPIO 4
+  T_CS         ------>  GPIO 14
+  T_DIN        ------>  GPIO 5
+  T_DO         ------>  GPIO 6
+  T_IRQ        ------>  GPIO 21
+```
+
+> **CAUTION: Do not connect SDO.**
+> The SDO pin of this module disturbs the data line. The screen then shows color lines or stays white.
+
+The touch chip has its own 5 wires. The firmware reads it with software SPI (bit-bang).
+On the shared hardware SPI bus, the touch values were bad.
 
 ## Setup
 
-### 1. Create a Bambuddy API key
+### 1. Make a Bambuddy API key
 
-Bambuddy → **Settings → API keys** → new key with these permissions:
+1. Open Bambuddy and go to **Settings > API keys**.
+2. Make a new key.
+3. Give the key these permissions: **read status**, **queue** and **control printer**.
+4. Turn off all other permissions.
+5. Copy the key. You will use it in step 2.
 
-- **read status**: status, queue, printer list
-- **queue**: start queue items
-- **control printer**: pause, resume, stop, plate-clear acknowledgement
+[docs/BAMBUDDY_API.md](docs/BAMBUDDY_API.md) shows the API calls that the firmware uses.
 
-Turn everything else off. You can also limit the key to specific printers.
-Details: [docs/BAMBUDDY_API.md](docs/BAMBUDDY_API.md).
+### 2. Write your settings
 
-### 2. Configure
+1. Copy the example file:
+   ```bash
+   cp include/secrets.example.h include/secrets.h
+   ```
+2. Open `include/secrets.h`.
+3. Write your Wi-Fi name and password. Upper case and lower case letters in the Wi-Fi name are different.
+4. Write the IP address of Bambuddy in `BAMBUDDY_HOST`, for example `192.168.1.141`.
+5. Write the API key and an OTA password.
+6. If Bambuddy uses plain HTTP on your home network, remove the `//` before `#define BAMBUDDY_HTTP_PORT 8000`.
 
-```bash
-cp include/secrets.example.h include/secrets.h
-```
+Git does not keep `include/secrets.h`. Your passwords stay on your computer.
 
-Fill in Wi-Fi, `BAMBUDDY_HOST`, the API key and an OTA password. Read the `DNS_SERVER_IP`
-comment if your Bambuddy host name only resolves to the LAN address on a local DNS (Pi-hole etc.).
-For a Hungarian UI, uncomment `#define UI_LANGUAGE_HU`.
+> **WARNING: Use plain HTTP only on your home network.**
+> HTTP does not encrypt the API key.
 
-### 3. Build
+### 3. Build and flash
 
-With [PlatformIO](https://platformio.org/) (VS Code extension or CLI):
+The firmware uses [PlatformIO](https://platformio.org/). These build environments are for the TPM40-2.8 module:
 
-```bash
-pio run -e usb
-```
+| Environment | Use |
+|---|---|
+| `tpm40` | The normal firmware, flashed over USB |
+| `tpm40-cal` | A color test, then the touch calibration at each start |
+| `tpm40-ota` | The normal firmware, flashed over Wi-Fi |
 
-Or with Docker only, no local toolchain:
+Do not use the environments `usb` and `ota` for this module. They are for the original ES3C28P board.
 
-```bash
-docker run --rm -v "$HOME/.cache/pio-docker":/root/.platformio -v "$PWD":/proj -w /proj \
-  python:3.12-slim sh -c 'pip install -q platformio==6.1.18 && pio run -e usb'
-```
+1. Connect the USB cable to the **UART** port of the board (the port with the USB-serial chip).
+2. Flash the calibration firmware:
+   ```bash
+   pio run -e tpm40-cal -t upload
+   ```
 
-The output is `.pio/build/usb/firmware-merged.bin`, a complete image for flash offset `0x0`.
-
-### 4. Flash (first time, USB)
-
-**From PlatformIO:** `pio run -e usb -t upload`
-
-**From the browser, nothing to install (Chrome or Edge):**
-
-1. Open https://espressif.github.io/esptool-js/
-2. Plug in the board, click **Connect**, pick the serial port.
-   If no port shows up: hold **BOOT**, tap **RESET**, release **BOOT** (download mode).
-3. Flash address `0x0`, file `firmware-merged.bin`, **Program**.
-4. Press **RESET**.
-
-`firmware-merged.bin` contains your Wi-Fi password and API key. Do not share it.
-
-### 5. Later updates (Wi-Fi)
+You can also use Docker. Then you do not install PlatformIO:
 
 ```bash
-OTA_PASSWORD=<from secrets.h> pio run -e ota -t upload --upload-port <display IP>
+docker run --rm --device /dev/ttyACM0 \
+  -v "$HOME/.cache/pio-docker":/root/.platformio -v "$PWD":/proj -w /proj \
+  python:3.12-slim sh -c 'pip install -q platformio==6.1.18 && pio run -e tpm40-cal -t upload'
 ```
 
-## UI language
+> **WARNING: Do not give the file `firmware-merged.bin` to other persons.**
+> It contains your Wi-Fi password and API key.
 
-The language is chosen **at compile time**, not on the device: English by default, Hungarian
-when `include/secrets.h` contains `#define UI_LANGUAGE_HU`. Change it and flash again.
-All text is in [src/ui_strings.h](src/ui_strings.h); add a block there for another language.
+### 4. Calibrate the touch
 
-## Screenshots without hardware
+1. Start the board with the `tpm40-cal` firmware.
+   The screen shows red, green and blue, and then "TEST".
+2. Wait until the screen shows "Touch calibration" and a yellow cross.
+3. Push the center of the cross with a fingernail or the back of a pen.
+4. Hold it until the next cross comes.
+5. Do steps 3 and 4 for all 4 crosses.
+   The screen shows "Calibration saved".
+6. Flash the normal firmware:
+   ```bash
+   pio run -e tpm40 -t upload
+   ```
 
-`tools/sim/render.sh` compiles `src/ui.cpp` and LVGL for your computer, feeds it mock Bambuddy
-data, taps through every state and writes PNGs to `docs/screenshots/`. Handy for checking UI
-changes before flashing. Needs gcc/g++ and Python with Pillow, plus one `pio run` first (for
-the LVGL sources).
+The board keeps the calibration in its flash memory (NVS). You do the calibration one time only.
+If the taps go to the wrong place, do the calibration again.
+
+### 5. Updates over Wi-Fi
+
+```bash
+OTA_PASSWORD=<from secrets.h> pio run -e tpm40-ota -t upload --upload-port <display IP>
+```
 
 ## Troubleshooting
 
-| Symptom | Fix |
+| Problem | Cause and repair |
 |---|---|
-| Picture upside down | add `-DDISPLAY_ROTATION=1` to `build_flags` (default is 3) |
-| Touches land in the wrong place | the touch mapping in `src/board.h` (`touch_raw_to_screen`) was measured on one unit; re-measure raw coordinates with `getTouchRaw()` if yours differs |
-| Colours look negative | `src/board.h`: `c.invert = false` |
-| Wi-Fi icon stays red | wrong credentials, or a 5 GHz-only network |
-| Icon orange, "Bambuddy unreachable" | DNS resolves to an address the display cannot reach (see `DNS_SERVER_IP`), or a TLS problem: certificate not from Let's Encrypt (replace `src/certs.h`) |
-| "Invalid API key or missing permission" | key disabled/expired, or a permission is missing |
-| Start does nothing | Normal while the printer is busy: the job starts after the current one. Bambuddy's scheduler sends it when the printer is idle and the plate is acknowledged |
-| Accented text shows boxes | that character is not in the fonts; run `tools/gen_fonts.sh` with a wider range |
+| The screen stays white | The SPI clock is too fast for jumper wires. Keep `freq_write` at 10 MHz in `src/board_tpm40.h`. Also make sure that all wires are tight. |
+| The screen shows color lines | SDO is connected. Remove the SDO wire. |
+| The screen became white during a test | A wire became loose. Push all wires in at the two ends. |
+| The Wi-Fi icon stays red | The Wi-Fi name or password is wrong, or the network is 5 GHz only. Examine the upper case letters in the name. |
+| The touch does not react | Make sure that T_CLK, T_DIN, T_DO, T_CS and T_IRQ go to GPIO 4, 5, 6, 14 and 21. |
+| The taps go to the wrong place | Do the calibration again with `tpm40-cal`. The firmware finds swapped axes automatically. |
+| There is no serial log | The TPM40 builds write the log to the UART port at 115200 baud. Connect the cable to that port. |
 
-Serial log: `pio device monitor` (115200 baud, native USB).
+To see each touch in the log, add `-DTOUCH_DEBUG` to `build_flags` of `[env:tpm40]`.
 
-## Project layout
+## Project files
 
 ```
-platformio.ini         build config (board overrides for N16R8, libraries)
-merge_bin.py           post-build: single flashable image
+platformio.ini         build environments (tpm40, tpm40-cal, tpm40-ota, usb, ota)
 include/
-  secrets.example.h    configuration template -> copy to secrets.h (git-ignored)
+  secrets.example.h    settings template; copy it to secrets.h (git does not keep it)
   lv_conf.h            LVGL 9 settings
 src/
-  main.cpp             display/touch/LVGL setup, OTA, dimming (core 1)
-  board.h              pinout + LovyanGFX driver config for the ES3C28P
-  net.cpp / net.h      Wi-Fi + Bambuddy API client in a FreeRTOS task (core 0)
+  main.cpp             display, touch, LVGL, OTA, dimming, touch calibration
+  board.h              pins and driver settings for the ES3C28P board
+  board_tpm40.h        pins, driver settings and touch reading for the TPM40-2.8 module
+  net.cpp / net.h      Wi-Fi and the Bambuddy API client
   ui.cpp / ui.h        LVGL screens and actions
-  model.h              shared state and command structs
-  ui_strings.h         all UI text (EN + HU)
-  certs.h              Let's Encrypt root certificates
-  fonts/               generated LVGL fonts (Latin-1 + Hungarian + symbols)
-tools/gen_fonts.sh     regenerates the fonts
-tools/sim/             host simulator: renders UI screenshots without hardware
-docs/screenshots/      rendered screenshots (EN + HU)
-docs/HARDWARE.md       the board: exact model, pinout, settings, pitfalls
-docs/BAMBUDDY_API.md   which Bambuddy endpoints are used and how they behave
-LICENSE                AGPL-3.0
-THIRD_PARTY_NOTICES.md licenses of the bundled fonts and libraries
-licenses/              full texts of third-party licenses (OFL-1.1)
+  ui_strings.h         all UI text (English and Hungarian)
+  certs.h              root certificates for HTTPS
+tools/sim/             a simulator that makes UI screenshots without hardware
+docs/HARDWARE.md       notes about the original ES3C28P board
+docs/BAMBUDDY_API.md   the Bambuddy API calls that the firmware uses
 ```
 
 ## Status
 
-Running on an ES3C28P with Bambuddy 1.2.5.7 and a Bambu Lab A1 Mini. Display and touch are
-verified on the device (touch mapping measured with a tap test). Other units of the same board
-should behave the same; if touches land off target on yours, see Troubleshooting.
+The TPM40 build works on an ESP32-S3-N16R8 with a TPM40-2.8 module on jumper wires.
+It shows a Bambu Lab P2S with an AMS 2 Pro.
+The display, the touch and the Wi-Fi were tested on this hardware.
+The `tpm40-ota` update was not tested on hardware yet.
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE), like [Bambuddy](https://github.com/maziggy/bambuddy) itself.
-You may use, modify and share this firmware; if you distribute a modified version (source or
-compiled), you must make its source available under the same license.
-Third-party components and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[AGPL-3.0-or-later](LICENSE), the same license as the original project and Bambuddy.
+If you give a changed version to other persons, you must also give them the source code.
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) shows the licenses of the fonts and libraries.
 
 ## Credits
 
-[Bambuddy](https://github.com/maziggy/bambuddy) · [LVGL](https://lvgl.io) ·
-[LovyanGFX](https://github.com/lovyan03/LovyanGFX) · [ArduinoJson](https://arduinojson.org) ·
-board documentation by [LCDWIKI](https://www.lcdwiki.com/2.8inch_ESP32-S3_Display).
+- [BenjaminCs](https://github.com/BenjaminCs/bambuddy-esp32s3-es3c28p-display): the original firmware
+- [Bambuddy](https://github.com/maziggy/bambuddy)
+- [LVGL](https://lvgl.io), [LovyanGFX](https://github.com/lovyan03/LovyanGFX), [ArduinoJson](https://arduinojson.org)
