@@ -34,8 +34,15 @@ The screenshots come from the real UI code (`tools/sim/render.sh`).
 
 The filament checks use the sliced file of the print. Bambuddy has this file only in these conditions:
 
-- You send the print with **Send > External** in Bambu Studio, or with OrcaSlicer.
-- You start the print from the Bambuddy queue.
+- You send the print to a Bambuddy **virtual printer** in Bambu Studio or OrcaSlicer, then you start it in Bambuddy.
+- You export the sliced file (**Export plate sliced file**), upload it in Bambuddy, and print it from there.
+
+Notes for the virtual printer:
+
+- Set the printer to **LAN Only** with **Developer Mode** on. Without Developer Mode, Bambuddy cannot start prints.
+- Use **queue** mode. The slicer then sends the file to the Bambuddy queue, and the job waits for **Start**.
+- The access code of the virtual printer is the access code of the real printer. Bambuddy sets it.
+- Bambu Studio and OrcaSlicer connect only to printers with a known certificate. Run the certificate script from Bambuddy (Virtual Printer settings) one time. Run it again after a slicer update.
 
 If you use **Print** in Bambu Studio, the printer keeps the file in its internal memory, and Bambuddy cannot read it.
 The display then shows only the grams of the slot that prints now.
