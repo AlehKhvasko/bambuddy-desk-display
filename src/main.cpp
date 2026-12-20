@@ -48,7 +48,11 @@ static void touch_cb(lv_indev_t *, lv_indev_data_t *data) {
 
     int32_t rx, ry;
     int x = 0, y = 0;
+#ifdef BOARD_TPM40
+    bool pressed = tpm40_touch_raw(&rx, &ry);  // bit-banged XPT2046, own wires
+#else
     bool pressed = tft.getTouchRaw(&rx, &ry) > 0;  // raw FT6336G coordinates
+#endif
     if (pressed) {
         touch_raw_to_screen(rx, ry, x, y);
         last_pressed_ms = millis();
@@ -152,14 +156,124 @@ static void start_ota() {
     Serial.printf("OTA ready: %s (%s)\n", DEVICE_HOSTNAME, WiFi.localIP().toString().c_str());
 }
 
+// Calibration builds print start-up steps, so a silent board shows where it stops.
+#ifdef TOUCH_CALIBRATE
+#define CAL_LOG(...) Serial.printf(__VA_ARGS__)
+#else
+#define CAL_LOG(...) do {} while (0)
+#endif
+
+#ifdef BOARD_TPM40
+// On-screen touch calibration for the resistive panel: the user presses a cross near each
+// corner, at their own pace. The edge values are extrapolated from the four points and saved
+// in NVS, so this runs once (or on every start in the `tpm40-cal` build).
+static bool tpm40_wait_press(int32_t &rx, int32_t &ry) {
+    // A press counts after 15 good samples in a row; their average is the point.
+    int good = 0;
+    int64_t sx = 0, sy = 0;
+    while (good < 15) {
+        int32_t x, y;
+        if (tpm40_sample(&x, &y)) {
+            good++;
+            sx += x;
+            sy += y;
+        } else if (good > 0 && digitalRead(PIN_TOUCH_INT)) {
+            good = 0;  // released too early: start again
+            sx = sy = 0;
+        }
+        delay(20);
+    }
+    rx = sx / good;
+    ry = sy / good;
+    uint32_t released = millis();
+    while (millis() - released < 300) {  // wait until the finger is off for 300 ms
+        if (!digitalRead(PIN_TOUCH_INT)) released = millis();
+        delay(10);
+    }
+    return true;
+}
+
+static void tpm40_calibrate() {
+    const int M = 20;  // cross distance from the edges, in pixels
+    const int tx[4] = {M, SCREEN_W - 1 - M, SCREEN_W - 1 - M, M};
+    const int ty[4] = {M, M, SCREEN_H - 1 - M, SCREEN_H - 1 - M};
+    int32_t rx[4], ry[4];
+    tft.setBrightness(BRIGHT);
+    for (int i = 0; i < 4; i++) {
+        tft.fillScreen(TFT_BLACK);
+        tft.setTextColor(TFT_WHITE);
+        tft.drawCenterString("Touch calibration", SCREEN_W / 2, 80, &fonts::Font4);
+        char line[40];
+        snprintf(line, sizeof(line), "Press and hold the cross  (%d/4)", i + 1);
+        tft.drawCenterString(line, SCREEN_W / 2, 120, &fonts::Font2);
+        tft.drawFastHLine(tx[i] - 12, ty[i], 25, TFT_YELLOW);
+        tft.drawFastVLine(tx[i], ty[i] - 12, 25, TFT_YELLOW);
+        tft.drawCircle(tx[i], ty[i], 6, TFT_YELLOW);
+        tpm40_wait_press(rx[i], ry[i]);
+        Serial.printf("cal point %d: screen %d,%d raw %ld,%ld\n", i + 1, tx[i], ty[i], (long)rx[i], (long)ry[i]);
+    }
+    // Left/right from the two crosses on each side, top/bottom likewise; then extrapolate
+    // from the crosses (at M) to the screen edges (0 and W-1 / H-1).
+    float raw_l = (rx[0] + rx[3]) / 2.0f, raw_r = (rx[1] + rx[2]) / 2.0f;
+    float raw_t = (ry[0] + ry[1]) / 2.0f, raw_b = (ry[2] + ry[3]) / 2.0f;
+    float per_px_x = (raw_r - raw_l) / float(SCREEN_W - 1 - 2 * M);
+    float per_px_y = (raw_b - raw_t) / float(SCREEN_H - 1 - 2 * M);
+    s_raw_x_left = raw_l - M * per_px_x;
+    s_raw_x_right = raw_r + M * per_px_x;
+    s_raw_y_top = raw_t - M * per_px_y;
+    s_raw_y_bottom = raw_b + M * per_px_y;
+    Preferences p;
+    p.begin("touch", false);
+    p.putFloat("xl", s_raw_x_left);
+    p.putFloat("xr", s_raw_x_right);
+    p.putFloat("yt", s_raw_y_top);
+    p.putFloat("yb", s_raw_y_bottom);
+    p.end();
+    Serial.printf("cal saved: x_left=%.0f x_right=%.0f y_top=%.0f y_bottom=%.0f\n", s_raw_x_left, s_raw_x_right,
+                  s_raw_y_top, s_raw_y_bottom);
+    tft.fillScreen(TFT_BLACK);
+    tft.setTextColor(TFT_GREEN);
+    tft.drawCenterString("Calibration saved", SCREEN_W / 2, SCREEN_H / 2 - 12, &fonts::Font4);
+    delay(1200);
+    tft.fillScreen(TFT_BLACK);
+}
+#endif
+
 void setup() {
     Serial.begin(115200);  // native USB CDC (ARDUINO_USB_CDC_ON_BOOT=1)
+    delay(200);
+#ifdef BOARD_TPM40
+    tpm40_touch_begin();
+#endif
+    CAL_LOG("setup: start, display init\n");
 
     reset_touch_controller();
     tft.init();
     tft.setRotation(DISPLAY_ROTATION);
     tft.setBrightness(BRIGHT);
     tft.fillScreen(TFT_BLACK);
+    CAL_LOG("setup: display ok\n");
+#ifdef TOUCH_CALIBRATE
+    // Wiring test: full-screen colours and a label. If these show, the display path works.
+    const uint32_t test_colors[] = {TFT_RED, TFT_GREEN, TFT_BLUE};
+    for (uint32_t c : test_colors) {
+        tft.fillScreen(c);
+        delay(700);
+    }
+    tft.fillScreen(TFT_BLACK);
+    tft.setTextColor(TFT_WHITE);
+    tft.drawCenterString("TEST", SCREEN_W / 2, SCREEN_H / 2 - 16, &fonts::Font4);
+    delay(1500);
+    CAL_LOG("setup: colour test drawn\n");
+#endif
+#ifdef BOARD_TPM40
+    // Calibrate when nothing is saved yet; the calibration build always asks again.
+#ifdef TOUCH_CALIBRATE
+    tpm40_calibrate();
+#else
+    if (!tpm40_load_calibration()) tpm40_calibrate();
+#endif
+#endif
 
     lv_init();
     lv_tick_set_cb(tick_cb);
@@ -181,6 +295,7 @@ void setup() {
     ui_begin(disp);
     net_begin();
     last_touch = millis();
+    CAL_LOG("setup: done, Wi-Fi connecting\n");
 }
 
 void loop() {
@@ -188,6 +303,13 @@ void loop() {
     lv_timer_handler();
 
     if (!ota_started && WiFi.status() == WL_CONNECTED) start_ota();
+#ifdef TOUCH_CALIBRATE
+    static uint32_t s_last_wifi_log = 0;
+    if (!ota_started && millis() - s_last_wifi_log > 5000) {
+        s_last_wifi_log = millis();
+        Serial.printf("wifi: status %d (3 = connected, 1 = network not found, 4 = failed)\n", (int)WiFi.status());
+    }
+#endif
     if (ota_started) ArduinoOTA.handle();
 
     check_wake_events();

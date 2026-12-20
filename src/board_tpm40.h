@@ -1,22 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Board definition for a separate 2.8" ILI9341 SPI module with XPT2046 resistive touch
-// (sold as TPM40-2.8 / "2.8 inch SPI TFT 240x320"), wired to an ESP32-S3-DevKitC-1 N16R8.
+// (sold as TPM40-2.8 / "2.8 inch SPI TFT 240x320 V1.2"), wired to an ESP32-S3-DevKitC-1 N16R8.
 // Included from board.h when BOARD_TPM40 is defined (platformio env `tpm40`).
 
 #pragma once
 
 // Pin choice on the N16R8 DevKitC: GPIO 26-32 are flash, 35-37 are the octal PSRAM,
 // 19/20 are USB, 0/3/45/46 are strapping pins. All pins below avoid them.
-// Display and touch share one SPI bus (SCK/MOSI/MISO); each has its own CS.
-#define PIN_LCD_SCLK 12  // module SCK   + T_CLK
-#define PIN_LCD_MOSI 11  // module SDI(MOSI) + T_DIN
-#define PIN_LCD_MISO 13  // module SDO(MISO) + T_DO
+
+// Display: hardware SPI. The module's SDO (MISO) pin stays unconnected: it does not release
+// the line, and the display is never read.
+#define PIN_LCD_SCLK 12  // module SCK
+#define PIN_LCD_MOSI 11  // module SDI (MOSI)
 #define PIN_LCD_CS   10  // module CS
 #define PIN_LCD_DC    9  // module DC (RS)
-#define PIN_LCD_RST   8  // module RESET (the ES3C28P ties it to EN; this module has a pin)
+#define PIN_LCD_RST   8  // module RESET
 #define PIN_LCD_BL    7  // module LED (backlight, PWM dimming)
-#define PIN_TOUCH_CS 14  // module T_CS
-#define PIN_TOUCH_INT 21 // module T_IRQ (low while pressed)
+
+// Touch: own wires, read by bit-banging. On the shared SPI bus with jumper wires the
+// XPT2046 reads failed (y = 0, missing samples); slow bit-banged reads were clean.
+#define PIN_TOUCH_CLK   4  // module T_CLK
+#define PIN_TOUCH_DIN   5  // module T_DIN
+#define PIN_TOUCH_DOUT  6  // module T_DO
+#define PIN_TOUCH_CS   14  // module T_CS
+#define PIN_TOUCH_INT  21  // module T_IRQ (low while pressed)
 
 #define SCREEN_W 320  // landscape
 #define SCREEN_H 240
@@ -25,48 +32,93 @@
 #define DISPLAY_ROTATION 1
 #endif
 
-// Touch calibration. Resistive panels differ from unit to unit, so these are starting values
-// only. Build with -DTOUCH_CALIBRATE: every touch then prints its raw values on the serial
-// monitor. Tap the four screen corners and put the lowest/highest values here.
-// TOUCH_SWAP_XY: 1 when raw X moves the point up/down on the landscape screen.
-#ifndef TOUCH_RAW_X_MIN
-#define TOUCH_RAW_X_MIN 300
-#define TOUCH_RAW_X_MAX 3800
-#define TOUCH_RAW_Y_MIN 300
-#define TOUCH_RAW_Y_MAX 3800
-#define TOUCH_SWAP_XY   1
-#define TOUCH_INVERT_X  0
-#define TOUCH_INVERT_Y  1
-#endif
+// Touch calibration: raw XPT2046 values at the screen edges. The on-screen calibration
+// (env `tpm40-cal`, or when nothing is saved yet) measures them and saves them in NVS
+// (Preferences namespace "touch"). These defaults come from one rough corner test.
+#include <Preferences.h>
+#define TOUCH_MIN_PRESSURE 300  // z1 below this is noise or a very light touch
+
+static float s_raw_x_left = 3480, s_raw_x_right = 670;  // raw X falls from left to right
+static float s_raw_y_top = 3900, s_raw_y_bottom = 400;  // raw Y falls from top to bottom
 
 static inline int touch_clamp(float v, int hi) { return v < 0 ? 0 : (v > hi ? hi : (int)(v + 0.5f)); }
 
 static inline void touch_raw_to_screen(int raw_x, int raw_y, int &x, int &y) {
-#ifdef TOUCH_CALIBRATE
-    Serial.printf("touch raw x=%d y=%d\n", raw_x, raw_y);
-#endif
-#if TOUCH_SWAP_XY
-    int a = raw_y, b = raw_x;  // a -> screen x, b -> screen y
-    const float a_min = TOUCH_RAW_Y_MIN, a_max = TOUCH_RAW_Y_MAX;
-    const float b_min = TOUCH_RAW_X_MIN, b_max = TOUCH_RAW_X_MAX;
-#else
-    int a = raw_x, b = raw_y;
-    const float a_min = TOUCH_RAW_X_MIN, a_max = TOUCH_RAW_X_MAX;
-    const float b_min = TOUCH_RAW_Y_MIN, b_max = TOUCH_RAW_Y_MAX;
-#endif
-    float fx = (a - a_min) * (SCREEN_W - 1) / (a_max - a_min);
-    float fy = (b - b_min) * (SCREEN_H - 1) / (b_max - b_min);
-    if (TOUCH_INVERT_X) fx = (SCREEN_W - 1) - fx;
-    if (TOUCH_INVERT_Y) fy = (SCREEN_H - 1) - fy;
+    float fx = (raw_x - s_raw_x_left) * (SCREEN_W - 1) / (s_raw_x_right - s_raw_x_left);
+    float fy = (raw_y - s_raw_y_top) * (SCREEN_H - 1) / (s_raw_y_bottom - s_raw_y_top);
     x = touch_clamp(fx, SCREEN_W - 1);
     y = touch_clamp(fy, SCREEN_H - 1);
+}
+
+static uint16_t tpm40_xpt_read(uint8_t cmd) {
+    for (int i = 7; i >= 0; i--) {
+        digitalWrite(PIN_TOUCH_DIN, (cmd >> i) & 1);
+        digitalWrite(PIN_TOUCH_CLK, HIGH);
+        delayMicroseconds(2);
+        digitalWrite(PIN_TOUCH_CLK, LOW);
+        delayMicroseconds(2);
+    }
+    uint16_t v = 0;
+    for (int i = 0; i < 16; i++) {
+        digitalWrite(PIN_TOUCH_CLK, HIGH);
+        delayMicroseconds(2);
+        v = (v << 1) | digitalRead(PIN_TOUCH_DOUT);
+        digitalWrite(PIN_TOUCH_CLK, LOW);
+        delayMicroseconds(2);
+    }
+    return (v >> 3) & 0x0FFF;
+}
+
+// One raw sample. False when not pressed, too light, or a broken read (all zeros: seen on
+// loose jumper wires at the start of a press).
+static bool tpm40_sample(int32_t *x, int32_t *y) {
+    if (digitalRead(PIN_TOUCH_INT)) return false;
+    digitalWrite(PIN_TOUCH_CS, LOW);
+    uint16_t z1 = tpm40_xpt_read(0xB0);
+    uint32_t sx = 0, sy = 0;
+    for (int i = 0; i < 3; i++) {
+        sx += tpm40_xpt_read(0xD0);
+        sy += tpm40_xpt_read(0x90);
+    }
+    tpm40_xpt_read(0x80);  // power down, T_IRQ enabled again
+    digitalWrite(PIN_TOUCH_CS, HIGH);
+    if (z1 < TOUCH_MIN_PRESSURE || sx == 0 || sy == 0) return false;
+    *x = sx / 3;
+    *y = sy / 3;
+    return true;
+}
+
+// Raw touch point for the LVGL input callback.
+static inline bool tpm40_touch_raw(int32_t *x, int32_t *y) { return tpm40_sample(x, y); }
+
+static bool tpm40_load_calibration() {
+    Preferences p;
+    p.begin("touch", true);
+    bool ok = p.isKey("xl");
+    if (ok) {
+        s_raw_x_left = p.getFloat("xl");
+        s_raw_x_right = p.getFloat("xr");
+        s_raw_y_top = p.getFloat("yt");
+        s_raw_y_bottom = p.getFloat("yb");
+    }
+    p.end();
+    return ok;
+}
+
+static inline void tpm40_touch_begin() {
+    pinMode(PIN_TOUCH_CS, OUTPUT);
+    digitalWrite(PIN_TOUCH_CS, HIGH);
+    pinMode(PIN_TOUCH_CLK, OUTPUT);
+    digitalWrite(PIN_TOUCH_CLK, LOW);
+    pinMode(PIN_TOUCH_DIN, OUTPUT);
+    pinMode(PIN_TOUCH_DOUT, INPUT_PULLUP);
+    pinMode(PIN_TOUCH_INT, INPUT_PULLUP);
 }
 
 class LGFX : public lgfx::LGFX_Device {
     lgfx::Panel_ILI9341 _panel;
     lgfx::Bus_SPI _bus;
     lgfx::Light_PWM _light;
-    lgfx::Touch_XPT2046 _touch;
 
 public:
     LGFX() {
@@ -74,16 +126,15 @@ public:
             auto c = _bus.config();
             c.spi_host = SPI2_HOST;
             c.spi_mode = 0;
-            // Jumper wires add capacitance: 27 MHz is safe on loose wiring. Raise to 40 MHz
-            // only when the picture is clean.
-            c.freq_write = 27000000;
+            // Jumper wires add capacitance: 10 MHz is proven on this wiring (20 and 27 MHz failed).
+            c.freq_write = 10000000;
             c.freq_read = 16000000;
             c.spi_3wire = false;
             c.use_lock = true;
             c.dma_channel = SPI_DMA_CH_AUTO;
             c.pin_sclk = PIN_LCD_SCLK;
             c.pin_mosi = PIN_LCD_MOSI;
-            c.pin_miso = PIN_LCD_MISO;
+            c.pin_miso = -1;
             c.pin_dc = PIN_LCD_DC;
             _bus.config(c);
             _panel.setBus(&_bus);
@@ -96,13 +147,12 @@ public:
             c.panel_width = 240;
             c.panel_height = 320;
             c.offset_rotation = 0;
-            c.readable = true;
-            // Most of these modules are TN panels: no inversion. If all colours look
-            // negative, set invert = true (IPS variant).
+            c.readable = false;
+            // TN panel: no inversion. If all colours look negative, set invert = true.
             c.invert = false;
             c.rgb_order = false;  // BGR, the ILI9341 default; swap if red and blue are swapped
             c.dlen_16bit = false;
-            c.bus_shared = true;  // touch controller is on the same SPI bus
+            c.bus_shared = false;
             _panel.config(c);
         }
         {
@@ -113,24 +163,6 @@ public:
             c.pwm_channel = 7;
             _light.config(c);
             _panel.setLight(&_light);
-        }
-        {
-            auto c = _touch.config();
-            c.x_min = 0;  // raw values are mapped by touch_raw_to_screen()
-            c.x_max = 4095;
-            c.y_min = 0;
-            c.y_max = 4095;
-            c.pin_int = PIN_TOUCH_INT;
-            c.bus_shared = true;
-            c.offset_rotation = 0;
-            c.spi_host = SPI2_HOST;
-            c.freq = 1000000;  // XPT2046 is slow: max ~2.5 MHz
-            c.pin_sclk = PIN_LCD_SCLK;
-            c.pin_mosi = PIN_LCD_MOSI;
-            c.pin_miso = PIN_LCD_MISO;
-            c.pin_cs = PIN_TOUCH_CS;
-            _touch.config(c);
-            _panel.setTouch(&_touch);
         }
         setPanel(&_panel);
     }
