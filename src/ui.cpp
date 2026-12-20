@@ -202,7 +202,7 @@ static void apply_header(bool single) {
     lv_obj_set_pos(tabview, 0, h);
     lv_obj_set_size(tabview, UI_W, UI_H - h);
     // The space the selector bar frees goes to bigger tabs (taller, larger text).
-    lv_tabview_set_tab_bar_size(tabview, single ? 40 : 30);
+    lv_tabview_set_tab_bar_size(tabview, single ? 35 : 30);
     lv_obj_set_style_text_font(lv_tabview_get_tab_bar(tabview), single ? &font_hu_18 : &font_hu_14, 0);
 }
 
