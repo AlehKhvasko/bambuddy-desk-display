@@ -36,7 +36,7 @@ if [ ! -f "$BUILD/liblvgl.a" ]; then
 fi
 
 # tools/sim/stub comes first so the stub secrets.h is used, never your real one.
-for lang in en hu; do
+for lang in en; do
     flag=()
     [ "$lang" = hu ] && flag=(-DUI_LANGUAGE_HU)
     g++ -O1 -std=gnu++17 "${flag[@]}" -DLV_CONF_INCLUDE_SIMPLE -I"$SIM/stub" -I"$ROOT/include" -I"$ROOT/src" \
@@ -44,7 +44,7 @@ for lang in en hu; do
 done
 
 SCENARIOS="status queue queue_item finished confirm_next started low_filament paused stop_confirm x2d offline connecting"
-for lang in en hu; do
+for lang in en; do
     for sc in $SCENARIOS; do
         "$BUILD/sim_$lang" "$sc" "$BUILD/${lang}_$sc.ppm"
     done
@@ -54,7 +54,7 @@ python3 - "$BUILD" "$OUT" $SCENARIOS <<'EOF'
 import sys
 from PIL import Image
 build, out, names = sys.argv[1], sys.argv[2], sys.argv[3:]
-for lang in ("en", "hu"):
+for lang in ("en",):
     for n in names:
         im = Image.open(f"{build}/{lang}_{n}.ppm").convert("RGB")
         im.resize((640, 480), Image.NEAREST).save(f"{out}/{lang}_{n}.png", optimize=True)

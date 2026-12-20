@@ -176,7 +176,7 @@ src/
   board_tpm40.h        pins, driver settings and touch reading for the TPM40-2.8 module
   net.cpp / net.h      Wi-Fi and the Bambuddy API client
   ui.cpp / ui.h        LVGL screens and actions
-  ui_strings.h         all UI text (English and Hungarian)
+  ui_strings.h         all UI text (English; a Hungarian option comes from the original project)
   certs.h              root certificates for HTTPS
 tools/sim/             a simulator that makes UI screenshots without hardware
 docs/HARDWARE.md       notes about the original ES3C28P board
