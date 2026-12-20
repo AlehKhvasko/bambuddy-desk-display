@@ -29,6 +29,7 @@ bool net_snapshot(AppState &out, uint32_t v) {
     return true;
 }
 void net_send(const Command &) {}
+uint32_t net_alive_age_ms() { return 0; }
 bool net_poll_result(CommandResult &out) {
     if (!has_result) return false;
     out = pending_result;

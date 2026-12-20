@@ -146,7 +146,8 @@ static inline bool tpm40_touch_raw(int32_t *x, int32_t *y) {
 // Namespace "touch2": values from the first calibration code (no axis swap) are ignored.
 static bool tpm40_load_calibration() {
     Preferences p;
-    p.begin("touch2", true);
+    // Read-write: a read-only open of a namespace that does not exist yet logs an error.
+    if (!p.begin("touch2", false)) return false;
     bool ok = p.isKey("l");
     if (ok) {
         s_touch_swap = p.getBool("swap");

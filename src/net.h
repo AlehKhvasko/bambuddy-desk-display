@@ -18,3 +18,7 @@ void net_send(const Command &cmd);
 
 // Fetches the next finished command result, if any (non-blocking).
 bool net_poll_result(CommandResult &out);
+
+// Milliseconds since the network task last showed life (0 before it started). One
+// request takes at most ~15 s, so minutes mean it hangs.
+uint32_t net_alive_age_ms();

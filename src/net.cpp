@@ -50,6 +50,7 @@ static WiFiClient g_tls;
 static WiFiClientSecure g_tls;
 #endif
 static HTTPClient g_http;
+static volatile uint32_t g_net_alive;  // millis() of the net task's last sign of life
 
 static void set_error(const char *msg) {
     xSemaphoreTake(g_lock, portMAX_DELAY);
@@ -92,6 +93,7 @@ static int api_impl(const char *method, const String &path, JsonDocument *out, c
 
 static int api(const char *method, const String &path, JsonDocument *out, const JsonDocument *filter,
                String *raw_body = nullptr) {
+    g_net_alive = millis();  // a request takes at most ~15 s (connect 5 s + read 10 s)
 #ifdef PERF_LOG
     uint32_t t = millis();
     int code = api_impl(method, path, out, filter, raw_body);
@@ -107,8 +109,10 @@ static int api(const char *method, const String &path, JsonDocument *out, const 
 }
 
 #ifdef PERF_LOG
+static uint32_t s_wifi_drops;
 void net_perf_report(char *out, size_t n) {
-    snprintf(out, n, "api %lu req avg %lu ms max %lu ms err %lu | net stack free %u", (unsigned long)s_api_n,
+    snprintf(out, n, "rssi %d drops %lu | api %lu req avg %lu ms max %lu ms err %lu | net stack free %u",
+             WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, (unsigned long)s_wifi_drops, (unsigned long)s_api_n,
              (unsigned long)(s_api_n ? s_api_sum / s_api_n : 0), (unsigned long)s_api_max, (unsigned long)s_api_err,
              g_net_task ? (unsigned)uxTaskGetStackHighWaterMark(g_net_task) : 0);
     s_api_n = s_api_sum = s_api_max = s_api_err = 0;
@@ -146,7 +150,11 @@ static void copy_str(char *dst, size_t n, JsonVariantConst v, const char *fallba
     strlcpy(dst, v.is<const char *>() ? v.as<const char *>() : fallback, n);
 }
 
-static void fetch_printers() {
+// Failures in a row before the screen shows an error instead of the last data.
+// One slow or lost request (seen on this Wi-Fi) must not blank the screen.
+static const int FAILS_BEFORE_ERROR = 3;
+
+static bool fetch_printers(int *last_code) {
     JsonDocument filter;
     filter[0]["id"] = true;
     filter[0]["name"] = true;
@@ -154,14 +162,8 @@ static void fetch_printers() {
     filter[0]["is_active"] = true;
     JsonDocument doc;
     int code = api("GET", "/api/v1/printers/", &doc, &filter);
-    if (code != 200) {
-        set_error(code == 401 || code == 403 ? STR_ERR_API_KEY : STR_ERR_UNREACHABLE);
-        xSemaphoreTake(g_lock, portMAX_DELAY);
-        g_state.api_ok = false;
-        g_state.version++;
-        xSemaphoreGive(g_lock);
-        return;
-    }
+    *last_code = code;
+    if (code != 200) return false;
     xSemaphoreTake(g_lock, portMAX_DELAY);
     int n = 0;
     for (JsonObjectConst p : doc.as<JsonArrayConst>()) {
@@ -181,6 +183,15 @@ static void fetch_printers() {
     g_state.printer_count = n;
     g_state.api_ok = true;
     g_state.error[0] = 0;
+    g_state.version++;
+    xSemaphoreGive(g_lock);
+    return true;
+}
+
+static void mark_api_down(int code) {
+    set_error(code == 401 || code == 403 ? STR_ERR_API_KEY : STR_ERR_UNREACHABLE);
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    g_state.api_ok = false;
     g_state.version++;
     xSemaphoreGive(g_lock);
 }
@@ -246,10 +257,15 @@ static void fetch_status(int idx, int printer_id) {
     JsonDocument doc;
     int code = api("GET", "/api/v1/printers/" + String(printer_id) + "/status", &doc, &filter);
 
+    static int fails[MAX_PRINTERS];
+    static int fails_for[MAX_PRINTERS];  // printer id the counter belongs to
+    if (fails_for[idx] != printer_id) fails_for[idx] = printer_id, fails[idx] = 0;
+    fails[idx] = code == 200 ? 0 : fails[idx] + 1;
     xSemaphoreTake(g_lock, portMAX_DELAY);
     PrinterInfo &p = g_state.printers[idx];
     if (p.id == printer_id) {
-        p.status_ok = code == 200;
+        // Keep the last status through a few failed polls; report it only when it lasts.
+        if (code == 200 || fails[idx] >= FAILS_BEFORE_ERROR) p.status_ok = code == 200;
         if (code == 200) {
             p.connected = doc["connected"] | false;
             copy_str(p.state, sizeof(p.state), doc["state"], "?");
@@ -479,8 +495,33 @@ static void net_task(void *) {
     uint32_t last_printers = 0, last_status = 0, last_queue = 0, last_inventory = 0;
     bool force = true;
 
+    uint32_t wifi_lost_at = 0, last_rejoin = 0;
+    int printer_fails = 0;
+
     for (;;) {
-        bool wifi = WiFi.status() == WL_CONNECTED;
+        g_net_alive = millis();
+        bool connected = WiFi.status() == WL_CONNECTED;
+        if (connected) {
+            wifi_lost_at = 0;
+        } else {
+            uint32_t now = millis();
+            if (!wifi_lost_at) wifi_lost_at = now ? now : 1;
+            uint32_t down = now - wifi_lost_at;
+            // The driver's auto-reconnect sometimes gives up (e.g. after the router
+            // restarts). Rejoin actively; restart the board if that does not help.
+            if (down > 30000 && now - last_rejoin > 30000) {
+                last_rejoin = now;
+                Serial.println("wifi: down for 30 s, rejoining");
+                WiFi.disconnect();
+                WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+            }
+            if (down > 600000) {
+                Serial.println("wifi: down for 10 min, restarting");
+                ESP.restart();
+            }
+        }
+        // Short drops (a few seconds) keep the last data on screen.
+        bool wifi = connected || (g_state.wifi && millis() - wifi_lost_at < 10000);
         if (wifi != g_state.wifi) {
             xSemaphoreTake(g_lock, portMAX_DELAY);
             g_state.wifi = wifi;
@@ -491,7 +532,7 @@ static void net_task(void *) {
                 force = true;
             }
         }
-        if (!wifi) {
+        if (!connected) {
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
@@ -505,11 +546,14 @@ static void net_task(void *) {
         }
 
         uint32_t now = millis();
-        if (force || !g_state.api_ok || now - last_printers > PRINTERS_EVERY_MS) {
-            fetch_printers();
+        if (force || !g_state.api_ok || printer_fails || now - last_printers > PRINTERS_EVERY_MS) {
+            int code = 0;
+            bool ok = fetch_printers(&code);
             last_printers = now;
-            if (!g_state.api_ok) {
-                vTaskDelay(pdMS_TO_TICKS(3000));  // back off while Bambuddy is unreachable
+            printer_fails = ok ? 0 : printer_fails + 1;
+            if (!ok) {
+                if (printer_fails >= FAILS_BEFORE_ERROR) mark_api_down(code);
+                vTaskDelay(pdMS_TO_TICKS(3000));  // back off while Bambuddy does not answer
                 continue;
             }
         }
@@ -553,6 +597,12 @@ void net_begin() {
     WiFi.setHostname(DEVICE_HOSTNAME);
     WiFi.setAutoReconnect(true);
     WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) { apply_dns_override(); }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+#ifdef PERF_LOG
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+        s_wifi_drops++;
+        Serial.printf("wifi: disconnected, reason %d\n", info.wifi_sta_disconnected.reason);
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+#endif
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
     // 16 kB stack: TLS + JSON parsing need more than the default 8 kB.
@@ -574,3 +624,5 @@ bool net_snapshot(AppState &out, uint32_t last_version) {
 void net_send(const Command &cmd) { xQueueSend(g_cmds, &cmd, 0); }
 
 bool net_poll_result(CommandResult &out) { return xQueueReceive(g_results, &out, 0) == pdTRUE; }
+
+uint32_t net_alive_age_ms() { return g_net_alive ? millis() - g_net_alive : 0; }

@@ -171,6 +171,10 @@ static void start_ota() {
         tft.setTextColor(TFT_WHITE);
         tft.drawCenterString("Updating...", SCREEN_W / 2, SCREEN_H / 2 - 8, &fonts::Font2);
     });
+    ArduinoOTA.onError([](ota_error_t e) {
+        Serial.printf("OTA: error %d\n", (int)e);
+        enableLoopWDT();  // the update failed; the normal loop runs again
+    });
     ArduinoOTA.begin();
     ota_started = true;
     Serial.printf("OTA ready: %s (%s)\n", DEVICE_HOSTNAME, WiFi.localIP().toString().c_str());
@@ -269,6 +273,9 @@ static void tpm40_calibrate() {
 void setup() {
     Serial.begin(115200);  // native USB CDC (ARDUINO_USB_CDC_ON_BOOT=1)
     delay(200);
+    // Why did the board start? 1 power-on, 3 software restart, 4 crash, 5/6 watchdog,
+    // 9 brownout (supply dip). Helps to tell power trouble from software trouble.
+    Serial.printf("boot: reset reason %d\n", (int)esp_reset_reason());
 #ifdef BOARD_TPM40
     tpm40_touch_begin();
 #endif
@@ -359,6 +366,12 @@ void loop() {
     if (ota_started) ArduinoOTA.handle();
 
     check_wake_events();
+    // The network task hangs (no loop pass for 2 min): restart, so the screen never
+    // shows old data as if it were current.
+    if (net_alive_age_ms() > 120000) {
+        Serial.println("net: task hangs for 2 min, restarting");
+        ESP.restart();
+    }
 
     uint32_t idle = millis() - last_touch;
     if (power == POWER_ON && idle > DIM_AFTER_MS) {
@@ -377,9 +390,9 @@ void loop() {
         s_last_report = millis();
         char net[128];
         net_perf_report(net, sizeof(net));
-        Serial.printf("perf: loop %lu/s max %lu ms | ui+lvgl avg %lu us max %lu ms | flush %lu ms for %lu px "
+        Serial.printf("perf: up %lu s | loop %lu/s max %lu ms | ui+lvgl avg %lu us max %lu ms | flush %lu ms for %lu px "
                       "(%.1f Mpx/s) | heap int %u (min %u, big %u) psram %u | loop stack free %u | %s\n",
-                      (unsigned long)(s_loops / 10), (unsigned long)(s_loop_max / 1000),
+                      (unsigned long)(millis() / 1000), (unsigned long)(s_loops / 10), (unsigned long)(s_loop_max / 1000),
                       (unsigned long)(s_loops ? s_ui_us / s_loops : 0), (unsigned long)(s_ui_max / 1000),
                       (unsigned long)(s_flush_us / 1000), (unsigned long)s_flush_px,
                       s_flush_us ? s_flush_px / (float)s_flush_us : 0.0f,
