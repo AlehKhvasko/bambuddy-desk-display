@@ -366,8 +366,8 @@ static void update_queue() {
 // ---------------------------------------------------------------- filament tab
 
 #define FIL_FULL_G 1000.0f  // bar scale: a full 1 kg spool
-#define FIL_LOW_G  200.0f   // orange below this (20 % of a 1 kg spool, like Bambuddy's default)
-#define FIL_EMPTY_G 80.0f   // red below this
+#define FIL_LOW_G  250.0f   // orange below this
+#define FIL_EMPTY_G 100.0f  // red below this
 
 static lv_color_t fil_level_color(float g) {
     if (g < FIL_EMPTY_G) return lv_palette_main(LV_PALETTE_RED);
