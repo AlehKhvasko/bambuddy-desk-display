@@ -26,9 +26,6 @@ The screenshots come from the real UI code (`tools/sim/render.sh`).
 - The screen dims after 1 minute. The backlight goes off after 2 minutes. A tap turns it on again.
 - The tap that turns the screen on does not push a button.
 
-> **WARNING: Do not touch Pause or Stop when you only want to test the touch.**
-> These buttons control the real printer. Pause can stop the print immediately.
-
 ## Parts
 
 | Part | Notes |
