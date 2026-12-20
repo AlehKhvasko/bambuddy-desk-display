@@ -15,9 +15,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SIM="$ROOT/tools/sim"
-LVGL="$(ls -d "$ROOT"/.pio/libdeps/*/lvgl 2>/dev/null | head -1)"
+LVGL="${SIM_LVGL:-$(ls -d "$ROOT"/.pio/libdeps/*/lvgl 2>/dev/null | head -1)}"
 [ -n "$LVGL" ] || { echo "LVGL not found: run 'pio run -e usb' once first" >&2; exit 1; }
-BUILD="$ROOT/.pio/sim"
+BUILD="${SIM_BUILD:-$ROOT/.pio/sim}"  # override when .pio belongs to another user (Docker)
 OUT="$ROOT/docs/screenshots"
 mkdir -p "$BUILD/obj" "$OUT"
 
@@ -43,7 +43,7 @@ for lang in en; do
         -I"$LVGL" "$SIM/sim.cpp" "$ROOT/src/ui.cpp" "$BUILD/liblvgl.a" -lm -o "$BUILD/sim_$lang"
 done
 
-SCENARIOS="status queue queue_item finished confirm_next started low_filament paused stop_confirm x2d offline connecting"
+SCENARIOS="status queue filament queue_item finished confirm_next started low_filament paused stop_confirm x2d offline connecting"
 for lang in en; do
     for sc in $SCENARIOS; do
         "$BUILD/sim_$lang" "$sc" "$BUILD/${lang}_$sc.ppm"

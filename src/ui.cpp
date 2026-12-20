@@ -6,7 +6,7 @@
 // Layout (320x240, landscape):
 //   +----------------------------------------------+
 //   | [A1 Mini] [X2D]                         wifi |  36 px header: printer selector
-//   | Status | Queue (10)                          |  30 px tab bar
+//   | Status | Queue (10) | Filament              |  30 px tab bar
 //   |                                              |
 //   |  state / job / progress / temps              |  "Status" tab
 //   |  [ primary action ]   [ secondary ]          |
@@ -33,8 +33,10 @@ static AppState S;  // last copy of the network task's state
 static uint32_t s_version = UINT32_MAX;
 static int s_sel = 0;  // index of the selected printer
 static uint32_t s_queue_sig = 0;
+static uint32_t s_fil_sig = 0;
 
 static lv_obj_t *printer_bar, *net_icon, *tabview, *tab_status, *tab_queue, *queue_list;
+static lv_obj_t *tab_fil, *lbl_ams, *fil_list, *lbl_next;
 static lv_obj_t *lbl_state, *lbl_job, *bar_progress, *lbl_pct, *lbl_info, *lbl_temp;
 static lv_obj_t *btn_a, *btn_b, *lbl_a, *lbl_b, *toast;
 static lv_timer_t *toast_timer;
@@ -144,6 +146,7 @@ static void printer_bar_cb(lv_event_t *e) {
     s_sel = idx;
     s_version = UINT32_MAX;  // force a full redraw on the next tick
     s_queue_sig = 0;
+    s_fil_sig = 0;
 }
 
 static void action_cb(lv_event_t *e) {
@@ -360,6 +363,157 @@ static void update_queue() {
     }
 }
 
+// ---------------------------------------------------------------- filament tab
+
+#define FIL_FULL_G 1000.0f  // bar scale: a full 1 kg spool
+#define FIL_LOW_G  200.0f   // orange below this (20 % of a 1 kg spool, like Bambuddy's default)
+#define FIL_EMPTY_G 80.0f   // red below this
+
+static lv_color_t fil_level_color(float g) {
+    if (g < FIL_EMPTY_G) return lv_palette_main(LV_PALETTE_RED);
+    if (g < FIL_LOW_G) return lv_palette_main(LV_PALETTE_ORANGE);
+    return lv_palette_main(LV_PALETTE_GREEN);
+}
+
+// Material names in Bambu (tray_type) and in the queue (filament_type) can differ in case.
+static bool same_material(const char *a, const char *b) { return strcasecmp(a, b) == 0; }
+
+// Can the next job print with what is loaded? Uses the job's total grams and its main
+// material, so a multi-colour job is only a rough check.
+static void update_next_job_line(const PrinterInfo &p) {
+    int qn = S.queue_count[s_sel];
+    const QueueItem *q = nullptr;
+    for (int i = 0; i < qn && !q; i++)
+        if (S.queue[s_sel][i].manual_start) q = &S.queue[s_sel][i];
+    if (!q && qn) q = &S.queue[s_sel][0];
+    if (!q || q->grams <= 0 || !q->filament[0]) {
+        lv_obj_add_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    const SpoolSlot *best = nullptr;
+    bool known = false;
+    for (int i = 0; i < p.slot_count; i++) {
+        const SpoolSlot &sl = p.slots[i];
+        if (!sl.exists || !same_material(sl.material, q->filament)) continue;
+        if (sl.remain_g < 0) continue;
+        known = true;
+        if (!best || sl.remain_g > best->remain_g) best = &sl;
+    }
+    static char line[96];
+    lv_color_t c;
+    if (best && best->remain_g >= q->grams) {
+        snprintf(line, sizeof(line), STR_FMT_NEXT_OK, q->grams, q->filament,
+                 best->color_name[0] ? best->color_name : best->material);
+        c = lv_palette_main(LV_PALETTE_GREEN);
+    } else if (known) {
+        snprintf(line, sizeof(line), STR_FMT_NEXT_SHORT, q->grams, q->filament, best->remain_g);
+        c = lv_palette_main(LV_PALETTE_ORANGE);
+    } else {
+        snprintf(line, sizeof(line), STR_FMT_NEXT_MISSING, q->grams, q->filament);
+        c = lv_palette_main(LV_PALETTE_RED);
+    }
+    lv_label_set_text(lbl_next, line);
+    lv_obj_set_style_text_color(lbl_next, c, 0);
+    lv_obj_remove_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void add_slot_row(const SpoolSlot &sl, int number, bool active) {
+    lv_obj_t *row = lv_obj_create(fil_list);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, 304, 28);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
+
+    // Colour swatch with the slot number
+    lv_obj_t *sw = lv_obj_create(row);
+    lv_obj_remove_style_all(sw);
+    lv_obj_set_size(sw, 24, 24);
+    lv_obj_set_pos(sw, 3, 2);
+    lv_obj_set_style_radius(sw, 5, 0);
+    lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(sl.exists ? sl.rgb : 0x303030), 0);
+    lv_obj_set_style_border_width(sw, 1, 0);
+    lv_obj_set_style_border_color(sw, lv_color_hex(0x808080), 0);
+    if (active) {  // green ring outside, so the spool colour stays visible
+        lv_obj_set_style_outline_width(sw, 2, 0);
+        lv_obj_set_style_outline_pad(sw, 1, 0);
+        lv_obj_set_style_outline_color(sw, lv_palette_main(LV_PALETTE_GREEN), 0);
+    }
+    lv_obj_t *num = lv_label_create(sw);
+    lv_label_set_text_fmt(num, "%d", number);
+    lv_obj_center(num);
+    // Readable number on light and dark spools
+    uint32_t r = sl.rgb >> 16 & 0xFF, g = sl.rgb >> 8 & 0xFF, b = sl.rgb & 0xFF;
+    bool light = sl.exists && (r * 299 + g * 587 + b * 114) / 1000 > 140;
+    lv_obj_set_style_text_color(num, light ? lv_color_black() : lv_color_white(), 0);
+
+    char text[48];
+    if (!sl.exists)
+        snprintf(text, sizeof(text), "%s", STR_EMPTY_SLOT);
+    else
+        snprintf(text, sizeof(text), "%s%s %s", active ? LV_SYMBOL_PLAY " " : "", sl.material, sl.color_name);
+    lv_obj_t *name = lv_label_create(row);
+    lv_obj_set_pos(name, 32, 5);
+    lv_obj_set_width(name, 148);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lv_label_set_text(name, text);
+    if (active) lv_obj_set_style_text_color(name, lv_palette_main(LV_PALETTE_GREEN), 0);
+    if (!sl.exists) lv_obj_set_style_text_color(name, lv_color_hex(0x808080), 0);
+
+    if (!sl.exists) return;
+    lv_obj_t *bar = lv_bar_create(row);
+    lv_obj_set_pos(bar, 186, 9);
+    lv_obj_set_size(bar, 64, 10);
+    lv_bar_set_range(bar, 0, (int32_t)FIL_FULL_G);
+    lv_obj_t *grams = lv_label_create(row);
+    lv_obj_set_width(grams, 50);
+    lv_obj_set_pos(grams, 254, 5);
+    lv_obj_set_style_text_align(grams, LV_TEXT_ALIGN_RIGHT, 0);
+    if (sl.remain_g < 0) {
+        lv_bar_set_value(bar, 0, LV_ANIM_OFF);
+        lv_label_set_text(grams, "?");
+    } else {
+        lv_bar_set_value(bar, (int32_t)(sl.remain_g < FIL_FULL_G ? sl.remain_g : FIL_FULL_G), LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(bar, fil_level_color(sl.remain_g), LV_PART_INDICATOR);
+        lv_label_set_text_fmt(grams, "%d g", (int)(sl.remain_g + 0.5f));
+        if (sl.remain_g < FIL_LOW_G) lv_obj_set_style_text_color(grams, fil_level_color(sl.remain_g), 0);
+    }
+}
+
+static void update_filament() {
+    if (!S.printer_count) return;
+    const PrinterInfo &p = S.printers[s_sel];
+    bool printing = strcmp(p.state, "RUNNING") == 0 || strcmp(p.state, "PREPARE") == 0 || strcmp(p.state, "PAUSE") == 0;
+
+    if (p.ams_humidity >= 0) {
+        static char env[64];
+        snprintf(env, sizeof(env), STR_FMT_AMS_ENV, p.ams_count, p.ams_humidity, p.ams_temp);
+        lv_label_set_text(lbl_ams, env);
+    } else {
+        lv_label_set_text(lbl_ams, STR_NO_AMS);
+    }
+    update_next_job_line(p);
+
+    // Rebuild the rows only when something on them changed.
+    uint32_t sig = 2166136261u ^ (uint32_t)(s_sel + 1) ^ ((uint32_t)p.slot_count << 24);
+    bool low = false;
+    for (int i = 0; i < p.slot_count; i++) {
+        const SpoolSlot &sl = p.slots[i];
+        sig = (sig ^ (uint32_t)sl.gid ^ sl.rgb ^ ((uint32_t)sl.exists << 30)) * 16777619u;
+        sig = (sig ^ (uint32_t)(int)sl.remain_g ^ (uint32_t)(uint8_t)sl.color_name[0]) * 16777619u;
+        sig = (sig ^ (uint32_t)(uint8_t)sl.material[0]) * 16777619u;
+        if (sl.exists && sl.remain_g >= 0 && sl.remain_g < FIL_LOW_G) low = true;
+    }
+    sig = (sig ^ (uint32_t)(printing ? p.tray_now + 1 : 0)) * 16777619u;
+    if (sig == s_fil_sig) return;
+    s_fil_sig = sig;
+
+    lv_tabview_rename_tab(tabview, 2, low ? STR_TAB_FILAMENT " " LV_SYMBOL_WARNING : STR_TAB_FILAMENT);
+    lv_obj_clean(fil_list);
+    for (int i = 0; i < p.slot_count; i++)
+        add_slot_row(p.slots[i], i + 1, printing && p.slots[i].gid == p.tray_now);
+}
+
 static void handle_result(const CommandResult &r) {
     static char msg[160];
     if (r.http_code >= 200 && r.http_code < 300) {
@@ -411,6 +565,7 @@ void ui_tick() {
                                 0);
     update_status();
     update_queue();
+    update_filament();
 }
 
 // ---------------------------------------------------------------- construction
@@ -475,6 +630,10 @@ void ui_begin(lv_display_t *disp) {
     lv_obj_set_style_pad_all(tab_status, 8, 0);
     lv_obj_remove_flag(tab_status, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_pad_all(tab_queue, 0, 0);
+    tab_fil = lv_tabview_add_tab(tabview, STR_TAB_FILAMENT);
+    lv_obj_set_style_pad_all(tab_fil, 8, 0);
+    lv_obj_set_style_pad_top(tab_fil, 4, 0);
+    lv_obj_remove_flag(tab_fil, LV_OBJ_FLAG_SCROLLABLE);
 
     // Status tab: absolute positions inside a 304x160 content area.
     lbl_state = make_label(tab_status, &font_hu_18, 0, 0, 304);
@@ -497,6 +656,21 @@ void ui_begin(lv_display_t *disp) {
     lv_obj_set_style_border_width(queue_list, 0, 0);
     lv_obj_set_style_radius(queue_list, 0, 0);
     lv_list_add_text(queue_list, STR_LOADING);
+
+    // Filament tab: AMS line, one row per slot, next-job check at the bottom.
+    lbl_ams = make_label(tab_fil, &font_hu_14, 0, 0, 304);
+    lv_obj_set_style_text_color(lbl_ams, lv_color_hex(0xA0A0A0), 0);
+    lv_label_set_text(lbl_ams, STR_LOADING);
+    fil_list = lv_obj_create(tab_fil);
+    lv_obj_remove_style_all(fil_list);
+    lv_obj_set_pos(fil_list, 0, 20);
+    lv_obj_set_size(fil_list, 304, 118);
+    lv_obj_set_flex_flow(fil_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(fil_list, 2, 0);
+    lv_obj_set_scroll_dir(fil_list, LV_DIR_VER);
+    lbl_next = make_label(tab_fil, &font_hu_14, 0, 142, 304);
+    lv_obj_set_height(lbl_next, 18);  // one line; long spool names end with "..."
+    lv_obj_add_flag(lbl_next, LV_OBJ_FLAG_HIDDEN);
 
     // Toast: short feedback line on the top layer, auto-hides.
     toast = lv_label_create(lv_layer_top());

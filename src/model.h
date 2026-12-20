@@ -10,6 +10,18 @@
 
 #define MAX_PRINTERS 4   // header buttons get too narrow beyond this on 320 px
 #define MAX_QUEUE    12  // pending jobs kept per printer
+#define MAX_SLOTS    8   // AMS slots kept per printer (2 AMS units)
+
+// One AMS slot. Colour and material come from the printer status; the grams left
+// come from Bambuddy's spool inventory (GET /printers/{id}/inventory-remain).
+struct SpoolSlot {
+    int gid;             // Bambu global tray id: ams_id * 4 + tray_id
+    bool exists;         // a spool is in the slot
+    char material[12];   // PLA, PETG...
+    char color_name[24]; // from the inventory; empty when no spool is assigned
+    uint32_t rgb;        // 0xRRGGBB
+    float remain_g;      // grams left; < 0 = not known
+};
 
 struct PrinterInfo {
     int id;  // Bambuddy printer id
@@ -27,6 +39,12 @@ struct PrinterInfo {
     float bed, bed_target;
     bool awaiting_plate_clear;
     int hms_count;  // active HMS (printer health) errors
+    int ams_count;
+    int ams_humidity;  // % of the first AMS; < 0 = no AMS
+    float ams_temp;
+    int tray_now;      // global tray id that feeds the nozzle now; < 0 = none
+    int slot_count;
+    SpoolSlot slots[MAX_SLOTS];
 };
 
 struct QueueItem {

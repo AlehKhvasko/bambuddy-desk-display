@@ -76,6 +76,17 @@ static void base_state() {
     strlcpy(x.state, "IDLE", sizeof(x.state));
     x.nozzle = 31; x.bed = 28;
 
+    // AMS of the first printer: the values of a real AMS 2 Pro, slot 1 prints now
+    a.ams_count = 1; a.ams_humidity = 9; a.ams_temp = 30.1f; a.tray_now = 0; a.slot_count = 4;
+    const struct { const char *mat, *name; uint32_t rgb; float g; } sl[4] = {
+        {"PLA", "Forest Green", 0x228B22, 396}, {"PLA", "Charcoal Black", 0x2B2B2B, 1000},
+        {"PLA", "Army Red", 0x8B0000, 362}, {"PETG", "Black", 0x282C2C, 115}};
+    for (int i = 0; i < 4; i++) {
+        SpoolSlot &s = a.slots[i];
+        s.gid = i; s.exists = true; s.rgb = sl[i].rgb; s.remain_g = sl[i].g;
+        strlcpy(s.material, sl[i].mat, sizeof(s.material));
+        strlcpy(s.color_name, sl[i].name, sizeof(s.color_name));
+    }
     add_queue(0, 11, "Cable_clips_x8", 47, 12.4f, "PLA");
     add_queue(0, 12, "Phone_stand", 136, 58.2f, "PETG");
     add_queue(0, 13, "Gridfinity_bin_2x3", 94, 41.0f, "PLA");
@@ -145,7 +156,7 @@ static void tap_text(const char *text) {
     tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
 }
 
-static void tap_tab(int idx) { tap(idx == 0 ? 80 : 240, 51); }
+static void tap_tab(int idx) { tap(53 + idx * 107, 51); }
 static void tap_printer(int idx) { tap(idx == 0 ? 71 : 213, 18); }
 
 static void save(const char *path) {
@@ -201,6 +212,8 @@ int main(int argc, char **argv) {
 
     if (sc == "queue") {
         tap_tab(1);
+    } else if (sc == "filament") {
+        tap_tab(2);
     } else if (sc == "queue_item") {
         tap_tab(1);
         tap_text("Phone_stand");

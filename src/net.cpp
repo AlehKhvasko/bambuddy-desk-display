@@ -7,6 +7,7 @@
 //   every 60 s  GET /api/v1/printers/                         -> printer list
 //   every  3 s  GET /api/v1/printers/{id}/status              -> live state per printer
 //   every  6 s  GET /api/v1/queue/?status=pending&printer_id= -> pending jobs per printer
+//   every 30 s  GET /api/v1/printers/{id}/inventory-remain    -> grams left per AMS slot
 // Commands from the UI are executed immediately and trigger a forced refresh.
 //
 // The full status response is ~2.5 kB and the queue list ~1.6 kB per item, so every
@@ -30,6 +31,7 @@
 static const uint32_t PRINTERS_EVERY_MS = 60000;
 static const uint32_t STATUS_EVERY_MS = 3000;
 static const uint32_t QUEUE_EVERY_MS = 6000;
+static const uint32_t INVENTORY_EVERY_MS = 30000;
 
 static AppState g_state;          // written by the net task, guarded by g_lock
 static SemaphoreHandle_t g_lock;
@@ -147,12 +149,51 @@ static void fetch_printers() {
     xSemaphoreGive(g_lock);
 }
 
+// AMS slots from the status. The grams left (from the inventory) stay with the slot.
+static void parse_ams(PrinterInfo &p, const JsonDocument &doc) {
+    JsonVariantConst tn = doc["tray_now"];  // number or numeric string; 255 = none
+    int now = tn.is<const char *>() ? atoi(tn.as<const char *>()) : (tn | -1);
+    p.tray_now = (now >= 0 && now < 254) ? now : -1;
+
+    SpoolSlot old[MAX_SLOTS];
+    int old_n = p.slot_count;
+    memcpy(old, p.slots, sizeof(old));
+    p.slot_count = 0;
+    p.ams_count = 0;
+    p.ams_humidity = -1;
+    for (JsonObjectConst a : doc["ams"].as<JsonArrayConst>()) {
+        int ams_id = a["id"] | 0;
+        if (p.ams_count++ == 0) {
+            p.ams_humidity = a["humidity"] | -1;
+            p.ams_temp = a["temp"] | 0.0f;
+        }
+        for (JsonObjectConst t : a["tray"].as<JsonArrayConst>()) {
+            if (p.slot_count >= MAX_SLOTS) break;
+            SpoolSlot &sl = p.slots[p.slot_count++];
+            memset(&sl, 0, sizeof(sl));
+            sl.gid = ams_id * 4 + (t["id"] | 0);
+            sl.exists = t["exists"] | false;
+            copy_str(sl.material, sizeof(sl.material), t["tray_type"]);
+            sl.rgb = strtoul(t["tray_color"] | "000000FF", nullptr, 16) >> 8;  // RRGGBBAA
+            sl.remain_g = -1;
+            for (int i = 0; i < old_n; i++)
+                if (old[i].gid == sl.gid) {
+                    sl.remain_g = old[i].remain_g;
+                    strlcpy(sl.color_name, old[i].color_name, sizeof(sl.color_name));
+                }
+        }
+    }
+}
+
 static void fetch_status(int idx, int printer_id) {
     JsonDocument filter;
     for (const char *k : {"connected", "state", "subtask_name", "gcode_file", "progress", "remaining_time", "layer_num",
                           "total_layers", "temperatures", "awaiting_plate_clear"})
         filter[k] = true;
     filter["hms_errors"][0]["code"] = true;  // only the count is shown
+    filter["tray_now"] = true;
+    for (const char *k : {"id", "humidity", "temp"}) filter["ams"][0][k] = true;
+    for (const char *k : {"id", "tray_color", "tray_type", "exists"}) filter["ams"][0]["tray"][0][k] = true;
     JsonDocument doc;
     int code = api("GET", "/api/v1/printers/" + String(printer_id) + "/status", &doc, &filter);
 
@@ -179,6 +220,7 @@ static void fetch_status(int idx, int printer_id) {
             // empty; Bambuddy's scheduler will not start the next job before that.
             p.awaiting_plate_clear = doc["awaiting_plate_clear"] | false;
             p.hms_count = doc["hms_errors"].size();
+            parse_ams(p, doc);
         }
         g_state.version++;
     }
@@ -221,6 +263,33 @@ static void fetch_queue(int idx, int printer_id) {
     if (g_state.printers[idx].id == printer_id) {
         memcpy(g_state.queue[idx], items.data(), sizeof(QueueItem) * n);
         g_state.queue_count[idx] = n;
+        g_state.version++;
+    }
+    xSemaphoreGive(g_lock);
+}
+
+static void fetch_inventory(int idx, int printer_id) {
+    JsonDocument filter;
+    filter["slot_materials"][0]["global_tray_id"] = true;
+    filter["slot_materials"][0]["remaining_g"] = true;
+    filter["slot_materials"][0]["spool"]["color_name"] = true;
+    JsonDocument doc;
+    int code = api("GET", "/api/v1/printers/" + String(printer_id) + "/inventory-remain", &doc, &filter);
+    if (code != 200) return;
+
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    PrinterInfo &p = g_state.printers[idx];
+    if (p.id == printer_id) {
+        for (int i = 0; i < p.slot_count; i++) {
+            SpoolSlot &sl = p.slots[i];
+            sl.remain_g = -1;
+            sl.color_name[0] = 0;
+            for (JsonObjectConst m : doc["slot_materials"].as<JsonArrayConst>()) {
+                if ((m["global_tray_id"] | -1) != sl.gid) continue;
+                sl.remain_g = m["remaining_g"] | -1.0f;
+                copy_str(sl.color_name, sizeof(sl.color_name), m["spool"]["color_name"]);
+            }
+        }
         g_state.version++;
     }
     xSemaphoreGive(g_lock);
@@ -275,7 +344,7 @@ static void run_command(const Command &cmd) {
 }
 
 static void net_task(void *) {
-    uint32_t last_printers = 0, last_status = 0, last_queue = 0;
+    uint32_t last_printers = 0, last_status = 0, last_queue = 0, last_inventory = 0;
     bool force = true;
 
     for (;;) {
@@ -322,6 +391,10 @@ static void net_task(void *) {
         if (force || now - last_queue > QUEUE_EVERY_MS) {
             for (int i = 0; i < count; i++) fetch_queue(i, g_state.printers[i].id);
             last_queue = millis();
+        }
+        if (force || now - last_inventory > INVENTORY_EVERY_MS) {
+            for (int i = 0; i < count; i++) fetch_inventory(i, g_state.printers[i].id);
+            last_inventory = millis();
         }
         force = false;
     }
