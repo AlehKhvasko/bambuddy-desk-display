@@ -262,6 +262,10 @@ void setup() {
     CAL_LOG("setup: start, display init\n");
 
     reset_touch_controller();
+#ifdef BOARD_TPM40
+    // After power-on, give the panel's supply time to settle before its init sequence.
+    if (esp_reset_reason() == ESP_RST_POWERON) delay(500);
+#endif
     tft.init();
     tft.setRotation(DISPLAY_ROTATION);
     tft.setBrightness(BRIGHT);
@@ -309,6 +313,8 @@ void setup() {
     ui_begin(disp);
     net_begin();
     last_touch = millis();
+    // If the UI loop hangs for 5 s, the task watchdog prints a backtrace on the serial log.
+    enableLoopWDT();
     CAL_LOG("setup: done, Wi-Fi connecting\n");
 }
 

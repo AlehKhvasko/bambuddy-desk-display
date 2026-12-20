@@ -76,8 +76,24 @@ static uint16_t tpm40_xpt_read(uint8_t cmd) {
 
 // One raw sample. False when not pressed, too light, or a broken read (all zeros: seen on
 // loose jumper wires at the start of a press).
+// T_IRQ goes low on a press only after the chip got a command with the power-down
+// bits 00. After a power-on or a glitch it may not have one, and then touch stays dead
+// until something sends a command. So re-arm it at start and every second while idle.
+static void tpm40_arm_irq() {
+    digitalWrite(PIN_TOUCH_CS, LOW);
+    tpm40_xpt_read(0x80);  // power down between conversions, T_IRQ enabled
+    digitalWrite(PIN_TOUCH_CS, HIGH);
+}
+
 static bool tpm40_sample(int32_t *x, int32_t *y) {
-    if (digitalRead(PIN_TOUCH_INT)) return false;
+    if (digitalRead(PIN_TOUCH_INT)) {
+        static uint32_t s_armed = 0;
+        if (millis() - s_armed > 1000) {
+            s_armed = millis();
+            tpm40_arm_irq();
+        }
+        return false;
+    }
     digitalWrite(PIN_TOUCH_CS, LOW);
     uint16_t z1 = tpm40_xpt_read(0xB0);
     uint32_t sx = 0, sy = 0;
@@ -120,6 +136,7 @@ static inline void tpm40_touch_begin() {
     pinMode(PIN_TOUCH_DIN, OUTPUT);
     pinMode(PIN_TOUCH_DOUT, INPUT_PULLUP);
     pinMode(PIN_TOUCH_INT, INPUT_PULLUP);
+    tpm40_arm_irq();
 }
 
 class LGFX : public lgfx::LGFX_Device {

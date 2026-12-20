@@ -235,6 +235,11 @@ int main(int argc, char **argv) {
         a.job[0] = 0; a.nozzle = 28; a.nozzle_target = 0; a.bed = 26; a.bed_target = 0;
         g.version++;
         run(200);
+    } else if (sc == "single_print") {
+        g.printer_count = 1;
+        strlcpy(g.printers[0].name, "3D Forge", sizeof(g.printers[0].name));
+        g.version++;
+        run(200);
     } else if (sc == "print_short") {
         g.printers[0].cur_need[0].grams = 520.0f;  // slot 1 has 396 g
         g.version++;

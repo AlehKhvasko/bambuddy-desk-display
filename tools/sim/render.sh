@@ -43,7 +43,7 @@ for lang in en; do
         -I"$LVGL" "$SIM/sim.cpp" "$ROOT/src/ui.cpp" "$BUILD/liblvgl.a" -lm -o "$BUILD/sim_$lang"
 done
 
-SCENARIOS="status single print_short queue filament filament_multi queue_item finished confirm_next started low_filament paused stop_confirm x2d offline connecting"
+SCENARIOS="status single single_print print_short queue filament filament_multi queue_item finished confirm_next started low_filament paused stop_confirm x2d offline connecting"
 for lang in en; do
     for sc in $SCENARIOS; do
         "$BUILD/sim_$lang" "$sc" "$BUILD/${lang}_$sc.ppm"
