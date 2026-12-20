@@ -31,11 +31,23 @@ static bool ota_started = false;
 
 // LVGL renders RGB565 little-endian; lgfx::rgb565_t is the same layout, so LovyanGFX
 // does the byte swap for the SPI panel itself.
+#ifdef PERF_LOG
+static uint32_t s_flush_us, s_flush_px;
+void net_perf_report(char *out, size_t n);
+#endif
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px) {
     uint32_t w = lv_area_get_width(a), h = lv_area_get_height(a);
+#ifdef PERF_LOG
+    uint32_t t0 = micros();
+    s_flush_px += w * h;
+#endif
     tft.startWrite();
     tft.pushImage(a->x1, a->y1, w, h, (lgfx::rgb565_t *)px);
     tft.endWrite();
+#ifdef PERF_LOG
+    s_flush_us += micros() - t0;
+#endif
     lv_display_flush_ready(disp);
 }
 
@@ -152,6 +164,7 @@ static void start_ota() {
     ArduinoOTA.setHostname(DEVICE_HOSTNAME);
     ArduinoOTA.setPassword(OTA_PASSWORD);
     ArduinoOTA.onStart([] {
+        disableLoopWDT();  // the upload blocks loop() for many seconds
         // LVGL stops being serviced during the upload; draw a plain message instead.
         tft.setBrightness(BRIGHT);
         tft.fillScreen(TFT_BLACK);
@@ -320,8 +333,20 @@ void setup() {
 }
 
 void loop() {
+#ifdef PERF_LOG
+    static uint32_t s_loops, s_loop_max, s_ui_us, s_ui_max, s_last_report;
+    uint32_t loop_t0 = micros();
+#endif
+#ifdef PERF_LOG
+    uint32_t ui_t0 = micros();
+#endif
     ui_tick();
     lv_timer_handler();
+#ifdef PERF_LOG
+    uint32_t ui_d = micros() - ui_t0;
+    s_ui_us += ui_d;
+    if (ui_d > s_ui_max) s_ui_max = ui_d;
+#endif
 
     if (!ota_started && WiFi.status() == WL_CONNECTED) start_ota();
 #ifdef TOUCH_CALIBRATE
@@ -344,5 +369,27 @@ void loop() {
         power = POWER_OFF;
         tft.setBrightness(0);
     }
+#ifdef PERF_LOG
+    uint32_t loop_d = micros() - loop_t0;
+    s_loops++;
+    if (loop_d > s_loop_max) s_loop_max = loop_d;
+    if (millis() - s_last_report > 10000) {
+        s_last_report = millis();
+        char net[128];
+        net_perf_report(net, sizeof(net));
+        Serial.printf("perf: loop %lu/s max %lu ms | ui+lvgl avg %lu us max %lu ms | flush %lu ms for %lu px "
+                      "(%.1f Mpx/s) | heap int %u (min %u, big %u) psram %u | loop stack free %u | %s\n",
+                      (unsigned long)(s_loops / 10), (unsigned long)(s_loop_max / 1000),
+                      (unsigned long)(s_loops ? s_ui_us / s_loops : 0), (unsigned long)(s_ui_max / 1000),
+                      (unsigned long)(s_flush_us / 1000), (unsigned long)s_flush_px,
+                      s_flush_us ? s_flush_px / (float)s_flush_us : 0.0f,
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                      net);
+        s_loops = s_loop_max = s_ui_us = s_ui_max = s_flush_us = s_flush_px = 0;
+    }
+#endif
     delay(5);
 }

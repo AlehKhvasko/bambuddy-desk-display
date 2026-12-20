@@ -56,6 +56,38 @@ static Command s_pending;  // sent by the confirmation dialog's OK button
 
 // ---------------------------------------------------------------- helpers
 
+// LVGL redraws a label or object on every set call, even with the same value. The
+// status is set again on every poll, so only real changes may reach LVGL: a full
+// redraw takes ~120 ms at 10 MHz SPI and blocks touch meanwhile.
+static void set_text(lv_obj_t *l, const char *t) {
+    const char *old = lv_label_get_text(l);
+    if (old && strcmp(old, t) == 0) return;
+    lv_label_set_text(l, t);
+}
+
+static void set_color(lv_obj_t *o, lv_color_t c) {
+    if (lv_color_eq(lv_obj_get_style_text_color(o, LV_PART_MAIN), c)) return;
+    lv_obj_set_style_text_color(o, c, 0);
+}
+
+static void set_bg(lv_obj_t *o, lv_color_t c) {
+    if (lv_color_eq(lv_obj_get_style_bg_color(o, LV_PART_MAIN), c)) return;
+    lv_obj_set_style_bg_color(o, c, 0);
+}
+
+static void set_width(lv_obj_t *o, int32_t w) {
+    if (lv_obj_get_style_width(o, LV_PART_MAIN) == w) return;
+    lv_obj_set_width(o, w);
+}
+
+static void set_hidden(lv_obj_t *o, bool hidden) {
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) == hidden) return;
+    if (hidden)
+        lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
 static const char *display_name(const PrinterInfo &p) {
     // Auto-discovered printers are named "Printer at <IP>"; the model is nicer.
     if (strncmp(p.name, "Printer at ", 11) == 0 && p.model[0]) return p.model;
@@ -102,7 +134,7 @@ static void toast_hide_cb(lv_timer_t *t) {
 }
 
 static void show_toast(const char *text, bool error = false) {
-    lv_label_set_text(toast, text);
+    set_text(toast, text);
     lv_obj_set_style_bg_color(toast, error ? lv_palette_darken(LV_PALETTE_RED, 2) : lv_color_hex(0x303030), 0);
     lv_obj_remove_flag(toast, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(toast);
@@ -235,7 +267,7 @@ static void update_printer_bar() {
     }
     if (s_sel >= S.printer_count) s_sel = 0;
     apply_header(S.printer_count == 1);
-    lv_label_set_text(lbl_title, printer_names[0]);
+    set_text(lbl_title, printer_names[0]);
     lv_buttonmatrix_set_map(printer_bar, printer_map);
     lv_buttonmatrix_set_button_ctrl_all(printer_bar, LV_BUTTONMATRIX_CTRL_CHECKABLE);
     lv_buttonmatrix_set_button_ctrl(printer_bar, s_sel, LV_BUTTONMATRIX_CTRL_CHECKED);
@@ -246,13 +278,10 @@ static void set_action(lv_obj_t *btn, lv_obj_t *lbl, Action &a, bool visible, co
     a.visible = visible;
     a.cmd = cmd;
     a.confirm = confirm_text;
-    if (!visible) {
-        lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    lv_obj_remove_flag(btn, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(lbl, text);
-    lv_obj_set_style_bg_color(btn, danger ? lv_palette_main(LV_PALETTE_RED) : lv_palette_main(LV_PALETTE_GREEN), 0);
+    set_hidden(btn, !visible);
+    if (!visible) return;
+    set_text(lbl, text);
+    set_bg(btn, danger ? lv_palette_main(LV_PALETTE_RED) : lv_palette_main(LV_PALETTE_GREEN));
 }
 
 // ---------------------------------------------------------------- filament tab
@@ -361,8 +390,8 @@ static void update_print_filament_line(const PrinterInfo &p, bool busy) {
                 if (p.slots[i].remain_g < FIL_LOW_G) col = fil_level_color(p.slots[i].remain_g);
             }
     }
-    lv_label_set_text(lbl_fil, line);
-    lv_obj_set_style_text_color(lbl_fil, col, 0);
+    set_text(lbl_fil, line);
+    set_color(lbl_fil, col);
 }
 
 // The next queued job: the one "Start next" would start.
@@ -429,11 +458,11 @@ static int show_next_job_check(const PrinterInfo &p, lv_obj_t *lbl) {
     lv_color_t col = lv_color_hex(0xA0A0A0);
     int r = next_job_check(p, line, sizeof(line), &col);
     if (r == CHECK_NONE) {
-        lv_label_set_text(lbl, "");
+        set_text(lbl, "");
         return r;
     }
-    lv_label_set_text(lbl, line);
-    lv_obj_set_style_text_color(lbl, col, 0);
+    set_text(lbl, line);
+    set_color(lbl, col);
     return r;
 }
 
@@ -465,7 +494,7 @@ static void add_slot_row(const SpoolSlot &sl, int number, bool active) {
     // Readable number on light and dark spools
     uint32_t r = sl.rgb >> 16 & 0xFF, g = sl.rgb >> 8 & 0xFF, b = sl.rgb & 0xFF;
     bool light = sl.exists && (r * 299 + g * 587 + b * 114) / 1000 > 140;
-    lv_obj_set_style_text_color(num, light ? lv_color_black() : lv_color_white(), 0);
+    set_color(num, light ? lv_color_black() : lv_color_white());
 
     char text[48];
     if (!sl.exists)
@@ -476,9 +505,9 @@ static void add_slot_row(const SpoolSlot &sl, int number, bool active) {
     lv_obj_set_pos(name, 32, 5);
     lv_obj_set_width(name, 148);
     lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-    lv_label_set_text(name, text);
-    if (active) lv_obj_set_style_text_color(name, lv_palette_main(LV_PALETTE_GREEN), 0);
-    if (!sl.exists) lv_obj_set_style_text_color(name, lv_color_hex(0x808080), 0);
+    set_text(name, text);
+    if (active) set_color(name, lv_palette_main(LV_PALETTE_GREEN));
+    if (!sl.exists) set_color(name, lv_color_hex(0x808080));
 
     if (!sl.exists) return;
     lv_obj_t *bar = lv_bar_create(row);
@@ -491,12 +520,12 @@ static void add_slot_row(const SpoolSlot &sl, int number, bool active) {
     lv_obj_set_style_text_align(grams, LV_TEXT_ALIGN_RIGHT, 0);
     if (sl.remain_g < 0) {
         lv_bar_set_value(bar, 0, LV_ANIM_OFF);
-        lv_label_set_text(grams, "?");
+        set_text(grams, "?");
     } else {
         lv_bar_set_value(bar, (int32_t)(sl.remain_g < FIL_FULL_G ? sl.remain_g : FIL_FULL_G), LV_ANIM_OFF);
         lv_obj_set_style_bg_color(bar, fil_level_color(sl.remain_g), LV_PART_INDICATOR);
         lv_label_set_text_fmt(grams, "%d g", (int)(sl.remain_g + 0.5f));
-        if (sl.remain_g < FIL_LOW_G) lv_obj_set_style_text_color(grams, fil_level_color(sl.remain_g), 0);
+        if (sl.remain_g < FIL_LOW_G) set_color(grams, fil_level_color(sl.remain_g));
     }
 }
 
@@ -508,9 +537,9 @@ static void update_filament() {
     if (p.ams_humidity >= 0) {
         static char env[64];
         snprintf(env, sizeof(env), STR_FMT_AMS_ENV, p.ams_humidity, p.ams_temp);
-        lv_label_set_text(lbl_ams, env);
+        set_text(lbl_ams, env);
     } else {
-        lv_label_set_text(lbl_ams, STR_NO_AMS);
+        set_text(lbl_ams, STR_NO_AMS);
     }
     int next = show_next_job_check(p, lbl_next);
 
@@ -544,11 +573,11 @@ static void update_filament() {
 }
 
 static void clear_status_details() {
-    lv_obj_add_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(lbl_pct, "");
-    lv_label_set_text(lbl_info, "");
-    lv_label_set_text(lbl_temp, "");
-    lv_label_set_text(lbl_fil, "");
+    set_hidden(bar_progress, true);
+    set_text(lbl_pct, "");
+    set_text(lbl_info, "");
+    set_text(lbl_temp, "");
+    set_text(lbl_fil, "");
     set_action(btn_a, lbl_a, action_a, false);
     set_action(btn_b, lbl_b, action_b, false);
 }
@@ -557,8 +586,8 @@ static void update_status() {
     char buf[128], dur[24];
 
     if (!S.wifi || !S.api_ok || S.printer_count == 0) {
-        lv_label_set_text(lbl_state, !S.wifi ? STR_WIFI_CONNECTING : STR_CONNECTING_API);
-        lv_label_set_text(lbl_job, S.error[0] ? S.error : (S.wifi && S.api_ok ? STR_NO_ACTIVE_PRINTER : ""));
+        set_text(lbl_state, !S.wifi ? STR_WIFI_CONNECTING : STR_CONNECTING_API);
+        set_text(lbl_job, S.error[0] ? S.error : (S.wifi && S.api_ok ? STR_NO_ACTIVE_PRINTER : ""));
         clear_status_details();
         return;
     }
@@ -567,8 +596,8 @@ static void update_status() {
     int qn = S.queue_count[s_sel];
 
     if (!p.status_ok || !p.connected) {
-        lv_label_set_text(lbl_state, LV_SYMBOL_CLOSE " " STR_OFFLINE);
-        lv_label_set_text(lbl_job, p.status_ok ? STR_PRINTER_UNREACHABLE : STR_STATUS_UNAVAILABLE);
+        set_text(lbl_state, LV_SYMBOL_CLOSE " " STR_OFFLINE);
+        set_text(lbl_job, p.status_ok ? STR_PRINTER_UNREACHABLE : STR_STATUS_UNAVAILABLE);
         clear_status_details();
         return;
     }
@@ -578,39 +607,39 @@ static void update_status() {
         snprintf(buf, sizeof(buf), "%s " LV_SYMBOL_RIGHT " " STR_CLEAR_PLATE_HINT, state_text(p.state));
     else
         snprintf(buf, sizeof(buf), "%s%s", p.hms_count ? LV_SYMBOL_WARNING " " : "", state_text(p.state));
-    lv_label_set_text(lbl_state, buf);
-    lv_label_set_text(lbl_job, p.job[0] ? p.job : (qn ? "" : STR_QUEUE_EMPTY));
+    set_text(lbl_state, buf);
+    set_text(lbl_job, p.job[0] ? p.job : (qn ? "" : STR_QUEUE_EMPTY));
 
     if (busy) {
-        lv_obj_remove_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
+        set_hidden(bar_progress, false);
         lv_bar_set_value(bar_progress, (int)p.progress, LV_ANIM_ON);
         snprintf(buf, sizeof(buf), "%d%%", (int)p.progress);
-        lv_label_set_text(lbl_pct, buf);
+        set_text(lbl_pct, buf);
         fmt_duration(dur, sizeof(dur), p.remaining_min);
         if (p.total_layers > 0)
             snprintf(buf, sizeof(buf), SYM_CLOCK " " STR_FMT_REMAINING_LAYER, dur, p.layer, p.total_layers);
         else
             snprintf(buf, sizeof(buf), SYM_CLOCK " " STR_FMT_REMAINING, dur);
-        lv_label_set_text(lbl_info, buf);
+        set_text(lbl_info, buf);
     } else {
-        lv_obj_add_flag(bar_progress, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(lbl_pct, "");
+        set_hidden(bar_progress, true);
+        set_text(lbl_pct, "");
         const QueueItem *next = next_queue_item();
         if (next)
             snprintf(buf, sizeof(buf), LV_SYMBOL_LIST " " STR_FMT_NEXT_NAME, next->name, qn);
         else
             buf[0] = 0;
-        lv_label_set_text(lbl_info, buf);
+        set_text(lbl_info, buf);
     }
     char nozzle[16], bed[16];
     fmt_temp(nozzle, sizeof(nozzle), p.nozzle, p.nozzle_target);
     fmt_temp(bed, sizeof(bed), p.bed, p.bed_target);
     snprintf(buf, sizeof(buf), SYM_FIRE " " STR_NOZZLE " %s   " STR_BED " %s", nozzle, bed);
-    lv_label_set_text(lbl_temp, buf);
+    set_text(lbl_temp, buf);
     update_print_filament_line(p, busy);
 
     // Buttons depend on the printer state.
-    lv_obj_set_width(btn_a, 180);
+    set_width(btn_a, 180);
     if (!strcmp(p.state, "PAUSE")) {
         set_action(btn_a, lbl_a, action_a, true, LV_SYMBOL_PLAY " " STR_BTN_RESUME, {CMD_RESUME, p.id});
         set_action(btn_b, lbl_b, action_b, true, LV_SYMBOL_STOP " " STR_BTN_STOP, {CMD_STOP, p.id},
@@ -624,7 +653,7 @@ static void update_status() {
         // item (by queue position) that waits for a manual start; items without
         // manual_start are started by Bambuddy's scheduler on its own anyway.
         set_action(btn_b, lbl_b, action_b, false);
-        lv_obj_set_width(btn_a, 304);
+        set_width(btn_a, 304);
         const QueueItem *next = nullptr;
         for (int i = 0; i < qn && !next; i++)
             if (S.queue[s_sel][i].manual_start) next = &S.queue[s_sel][i];
@@ -728,11 +757,9 @@ void ui_tick() {
     if (s_sel >= S.printer_count) s_sel = 0;
     update_printer_bar();
     // Header icon: green = OK, orange = Wi-Fi OK but Bambuddy failing, red = no Wi-Fi.
-    lv_obj_set_style_text_color(net_icon,
-                                !S.wifi ? lv_palette_main(LV_PALETTE_RED)
-                                : !S.api_ok ? lv_palette_main(LV_PALETTE_ORANGE)
-                                            : lv_palette_main(LV_PALETTE_GREEN),
-                                0);
+    set_color(net_icon, !S.wifi      ? lv_palette_main(LV_PALETTE_RED)
+                        : !S.api_ok ? lv_palette_main(LV_PALETTE_ORANGE)
+                                    : lv_palette_main(LV_PALETTE_GREEN));
     update_status();
     update_queue();
     update_filament();

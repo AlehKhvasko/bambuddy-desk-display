@@ -81,8 +81,42 @@ static void apply_dns_override() {
 // 2xx body could not be parsed. If `out` is given, the body is parsed into it
 // (through `filter` if given); `raw_body` receives the unparsed body (used for
 // error details).
+#ifdef PERF_LOG
+// Response times per request type, read and reset by net_perf_report().
+static uint32_t s_api_n, s_api_sum, s_api_max, s_api_err;
+TaskHandle_t g_net_task;
+#endif
+
+static int api_impl(const char *method, const String &path, JsonDocument *out, const JsonDocument *filter,
+                    String *raw_body);
+
 static int api(const char *method, const String &path, JsonDocument *out, const JsonDocument *filter,
                String *raw_body = nullptr) {
+#ifdef PERF_LOG
+    uint32_t t = millis();
+    int code = api_impl(method, path, out, filter, raw_body);
+    uint32_t d = millis() - t;
+    s_api_n++;
+    s_api_sum += d;
+    if (d > s_api_max) s_api_max = d;
+    if (code < 200 || code >= 300) s_api_err++;
+    return code;
+#else
+    return api_impl(method, path, out, filter, raw_body);
+#endif
+}
+
+#ifdef PERF_LOG
+void net_perf_report(char *out, size_t n) {
+    snprintf(out, n, "api %lu req avg %lu ms max %lu ms err %lu | net stack free %u", (unsigned long)s_api_n,
+             (unsigned long)(s_api_n ? s_api_sum / s_api_n : 0), (unsigned long)s_api_max, (unsigned long)s_api_err,
+             g_net_task ? (unsigned)uxTaskGetStackHighWaterMark(g_net_task) : 0);
+    s_api_n = s_api_sum = s_api_max = s_api_err = 0;
+}
+#endif
+
+static int api_impl(const char *method, const String &path, JsonDocument *out, const JsonDocument *filter,
+                    String *raw_body) {
 #ifdef BAMBUDDY_HTTP_PORT
     if (!g_http.begin(g_tls, BAMBUDDY_HOST, BAMBUDDY_HTTP_PORT, path, false)) return 0;
 #else
@@ -318,14 +352,17 @@ static void fetch_inventory(int idx, int printer_id) {
     xSemaphoreGive(g_lock);
 }
 
-// Filaments of a sliced file. Returns the count, or -1 when Bambuddy has no data.
+// Filaments of a sliced file. Returns the count, -1 when Bambuddy has no data for the
+// file, or -2 when the request failed (network, server error).
 static int fetch_needs(bool library, int file_id, int plate_id, const int *map, int map_n, FilNeed *out) {
     JsonDocument filter;
     for (const char *k : {"slot_id", "type", "color", "used_grams"}) filter["filaments"][0][k] = true;
     JsonDocument doc;
     String path = String(library ? "/api/v1/library/files/" : "/api/v1/archives/") + file_id + "/filament-requirements";
     if (plate_id > 0) path += "?plate_id=" + String(plate_id);
-    if (api("GET", path, &doc, &filter) != 200) return -1;
+    int code = api("GET", path, &doc, &filter);
+    if (code <= 0 || code >= 500) return -2;  // network or server trouble: worth a retry
+    if (code != 200) return -1;               // e.g. 404: the file has no filament data
     int n = 0;
     for (JsonObjectConst f : doc["filaments"].as<JsonArrayConst>()) {
         if (n >= MAX_NEEDS) break;
@@ -363,6 +400,7 @@ static void fetch_print_needs(int idx) {
     int archive = p.archive_id;
     if (archive != p.cur_need_archive) {
         int n = archive ? fetch_needs(false, archive, p.plate_id, p.ams_map, p.ams_map_count, tmp) : 0;
+        if (n == -2) return;  // request failed: try again on the next round
         xSemaphoreTake(g_lock, portMAX_DELAY);
         p.cur_need_archive = archive;
         p.cur_need_count = n > 0 ? n : 0;
@@ -375,9 +413,11 @@ static void fetch_print_needs(int idx) {
     int item = q ? q->id : 0;
     if (item != p.next_need_item) {
         int n = -1;
-        if (q && (q->archive_id || q->library_id))
+        if (q && (q->archive_id || q->library_id)) {
             n = fetch_needs(!q->archive_id, q->archive_id ? q->archive_id : q->library_id, q->plate_id, q->ams_map,
                             q->ams_map_count, tmp);
+            if (n == -2) return;  // request failed: try again on the next round
+        }
         xSemaphoreTake(g_lock, portMAX_DELAY);
         p.next_need_item = item;
         p.next_need_count = n;
@@ -516,7 +556,11 @@ void net_begin() {
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
     // 16 kB stack: TLS + JSON parsing need more than the default 8 kB.
+#ifdef PERF_LOG
+    xTaskCreatePinnedToCore(net_task, "net", 16384, nullptr, 1, &g_net_task, 0);
+#else
     xTaskCreatePinnedToCore(net_task, "net", 16384, nullptr, 1, nullptr, 0);
+#endif
 }
 
 bool net_snapshot(AppState &out, uint32_t last_version) {
