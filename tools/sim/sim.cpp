@@ -240,6 +240,16 @@ int main(int argc, char **argv) {
         strlcpy(g.printers[0].name, "3D Forge", sizeof(g.printers[0].name));
         g.version++;
         run(200);
+    } else if (sc == "single_filament") {
+        g.printer_count = 1;
+        PrinterInfo &a = g.printers[0];
+        strlcpy(a.name, "3D Forge", sizeof(a.name));
+        a.next_need_item = 11; a.next_need_count = 2;
+        a.next_need[0] = {1, "PLA", 0x2B2B2B, 60.0f, -1};
+        a.next_need[1] = {2, "PLA", 0x8B0000, 410.0f, -1};
+        g.version++;
+        run(200);
+        tap(267, 46);
     } else if (sc == "print_short") {
         g.printers[0].cur_need[0].grams = 520.0f;  // slot 1 has 396 g
         g.version++;

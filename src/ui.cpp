@@ -201,14 +201,9 @@ static void apply_header(bool single) {
     lv_obj_align(net_icon, LV_ALIGN_TOP_RIGHT, -8, single ? 3 : 8);
     lv_obj_set_pos(tabview, 0, h);
     lv_obj_set_size(tabview, UI_W, UI_H - h);
-    // The space the selector bar frees goes to bigger touch targets.
-    lv_tabview_set_tab_bar_size(tabview, single ? 36 : 30);
-    int bh = single ? 46 : 40;
-    lv_obj_set_height(btn_a, bh);
-    lv_obj_set_height(btn_b, bh);
-    int bottom = UI_H - h - (single ? 36 : 30) - 16;  // content height of the Status tab (8 px padding)
-    lv_obj_set_y(btn_a, bottom - bh);
-    lv_obj_set_y(btn_b, bottom - bh);
+    // The space the selector bar frees goes to bigger tabs (taller, larger text).
+    lv_tabview_set_tab_bar_size(tabview, single ? 40 : 30);
+    lv_obj_set_style_text_font(lv_tabview_get_tab_bar(tabview), single ? &font_hu_18 : &font_hu_14, 0);
 }
 
 static void update_printer_bar() {
